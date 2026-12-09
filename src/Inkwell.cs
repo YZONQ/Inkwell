@@ -49,6 +49,9 @@ namespace Inkwell
         // Animated mouse-wheel scrolling in the editor.
         public static bool SmoothScroll = true;
 
+        // Open documents scrolled to the top instead of the end.
+        public static bool OpenAtTop = true;
+
         public static readonly string[] IconExtensions =
             new string[] { ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".gif" };
 
@@ -145,6 +148,7 @@ namespace Inkwell
             AutoUpdate = true;
             SkippedUpdate = "";
             SmoothScroll = true;
+            OpenAtTop = true;
 
             try
             {
@@ -168,6 +172,7 @@ namespace Inkwell
                     else if (key == "autoupdate") AutoUpdate = val != "0";
                     else if (key == "skipped") SkippedUpdate = val;
                     else if (key == "smoothscroll") SmoothScroll = val != "0";
+                    else if (key == "openattop") OpenAtTop = val != "0";
                 }
                 SetTheme(bg, accent, text);
             }
@@ -187,7 +192,8 @@ namespace Inkwell
                     "icon=" + IconFile,
                     "autoupdate=" + (AutoUpdate ? "1" : "0"),
                     "skipped=" + SkippedUpdate,
-                    "smoothscroll=" + (SmoothScroll ? "1" : "0")
+                    "smoothscroll=" + (SmoothScroll ? "1" : "0"),
+                    "openattop=" + (OpenAtTop ? "1" : "0")
                 });
             }
             catch { }
@@ -331,6 +337,745 @@ namespace Inkwell
                     new Point(cx, cy + 2),
                     new Point(cx + 4, cy - 2)
                 });
+            }
+        }
+    }
+
+    internal static class WindowChrome
+    {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        public static void Apply(Form form)
+        {
+            try
+            {
+                int on = P.Bg.GetBrightness() < 0.5f ? 1 : 0;
+                DwmSetWindowAttribute(form.Handle, 20, ref on, sizeof(int));
+
+                int caption = ColorTranslator.ToWin32(P.Bg);
+                DwmSetWindowAttribute(form.Handle, 35, ref caption, sizeof(int));
+
+                int text = ColorTranslator.ToWin32(P.Text);
+                DwmSetWindowAttribute(form.Handle, 36, ref text, sizeof(int));
+
+                int border = ColorTranslator.ToWin32(P.Border);
+                DwmSetWindowAttribute(form.Handle, 34, ref border, sizeof(int));
+            }
+            catch { }
+        }
+    }
+
+    internal sealed class BufferedPanel : Panel
+    {
+        public BufferedPanel()
+        {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+        }
+    }
+
+    // Dark, in-app colour picker: saturation/value square, hue strip,
+    // presets, hex and RGB readout.
+    internal sealed class ColorPickerDialog : Form
+    {
+        private double hue, sat, val;
+        private bool updating;
+
+        private readonly BufferedPanel sv;
+        private readonly BufferedPanel hueBar;
+        private readonly BufferedPanel preview;
+        private readonly BufferedPanel swatches;
+        private readonly TextBox hex;
+        private readonly Label rgb;
+
+        private const int SwatchCols = 13;
+        private const int SwatchCell = 24;
+        private const int SwatchGap = 4;
+
+        private static readonly Color[] Presets = new Color[]
+        {
+            Color.FromArgb(255,255,255), Color.FromArgb(216,216,226), Color.FromArgb(160,160,175),
+            Color.FromArgb(255,107,107), Color.FromArgb(255,169,77), Color.FromArgb(255,212,59),
+            Color.FromArgb(81,207,102), Color.FromArgb(56,217,169), Color.FromArgb(34,184,207),
+            Color.FromArgb(77,171,247), Color.FromArgb(139,123,255), Color.FromArgb(177,151,252),
+            Color.FromArgb(247,131,172),
+            Color.FromArgb(0,0,0), Color.FromArgb(18,18,21), Color.FromArgb(27,27,31),
+            Color.FromArgb(38,38,45), Color.FromArgb(58,58,70), Color.FromArgb(85,85,95),
+            Color.FromArgb(128,128,140), Color.FromArgb(176,176,188), Color.FromArgb(224,224,234),
+            Color.FromArgb(255,135,135), Color.FromArgb(255,192,120), Color.FromArgb(140,233,154),
+            Color.FromArgb(102,217,232)
+        };
+
+        public Color Result { get; private set; }
+
+        public ColorPickerDialog(Color initial, string title)
+        {
+            Text = string.IsNullOrEmpty(title) ? "Colour" : title;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = P.Bg;
+            ForeColor = P.Text;
+            Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            ClientSize = new Size(400, 352);
+
+            Label heading = MakeLabel("Colour", 20, 14, 13f, FontStyle.Bold, P.Text);
+
+            sv = new BufferedPanel();
+            sv.Location = new Point(20, 44);
+            sv.Size = new Size(248, 150);
+            sv.Cursor = Cursors.Cross;
+            sv.Paint += PaintSv;
+            sv.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                sv.Capture = true;
+                SetSv(e.X, e.Y);
+            };
+            sv.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (sv.Capture) SetSv(e.X, e.Y);
+            };
+            sv.MouseUp += delegate { sv.Capture = false; };
+            Controls.Add(sv);
+
+            hueBar = new BufferedPanel();
+            hueBar.Location = new Point(20, 202);
+            hueBar.Size = new Size(248, 16);
+            hueBar.Cursor = Cursors.Hand;
+            hueBar.Paint += PaintHue;
+            hueBar.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                hueBar.Capture = true;
+                SetHue(e.X);
+            };
+            hueBar.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (hueBar.Capture) SetHue(e.X);
+            };
+            hueBar.MouseUp += delegate { hueBar.Capture = false; };
+            Controls.Add(hueBar);
+
+            preview = new BufferedPanel();
+            preview.Location = new Point(284, 44);
+            preview.Size = new Size(96, 96);
+            preview.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(P.Border))
+                    e.Graphics.DrawRectangle(p, 0, 0, preview.Width - 1, preview.Height - 1);
+            };
+            Controls.Add(preview);
+
+            MakeLabel("Hex", 284, 148, 9f, FontStyle.Regular, P.Muted);
+
+            hex = new TextBox();
+            hex.Location = new Point(284, 168);
+            hex.Size = new Size(96, 24);
+            hex.BorderStyle = BorderStyle.FixedSingle;
+            hex.BackColor = P.Bar;
+            hex.ForeColor = P.Text;
+            hex.Font = new Font("Consolas", 10f, FontStyle.Regular, GraphicsUnit.Point);
+            hex.MaxLength = 7;
+            hex.TextChanged += delegate
+            {
+                if (updating) return;
+                string t = hex.Text.Trim().TrimStart('#');
+                if (t.Length != 6) return;
+                Color c;
+                if (P.TryHex(t, out c)) SetColor(c, false);
+            };
+            Controls.Add(hex);
+
+            rgb = MakeLabel("", 284, 200, 9f, FontStyle.Regular, P.Muted);
+            rgb.AutoSize = false;
+            rgb.Size = new Size(100, 20);
+
+            swatches = new BufferedPanel();
+            swatches.Location = new Point(20, 228);
+            swatches.Size = new Size(SwatchCols * (SwatchCell + SwatchGap) - SwatchGap,
+                (Presets.Length / SwatchCols) * (SwatchCell + SwatchGap) - SwatchGap);
+            swatches.Cursor = Cursors.Hand;
+            swatches.Paint += PaintSwatches;
+            swatches.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                int col = e.X / (SwatchCell + SwatchGap);
+                int row = e.Y / (SwatchCell + SwatchGap);
+                int index = row * SwatchCols + col;
+                if (index >= 0 && index < Presets.Length) SetColor(Presets[index], true);
+            };
+            Controls.Add(swatches);
+
+            Button ok = MakeButton("Use colour", 218, 306, 100, 30, true);
+            ok.Click += delegate
+            {
+                Result = FromHsv(hue, sat, val);
+                DialogResult = DialogResult.OK;
+            };
+            Controls.Add(ok);
+
+            Button cancel = MakeButton("Cancel", 316, 306, 70, 30, false);
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
+            Controls.Add(cancel);
+
+            AcceptButton = ok;
+            CancelButton = cancel;
+            HandleCreated += delegate { WindowChrome.Apply(this); };
+
+            SetColor(initial, true);
+        }
+
+        private Label MakeLabel(string text, int x, int y, float size, FontStyle style, Color fore)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.AutoSize = true;
+            l.Font = new Font("Segoe UI", size, style, GraphicsUnit.Point);
+            l.ForeColor = fore;
+            l.BackColor = Color.Transparent;
+            l.Location = new Point(x, y);
+            Controls.Add(l);
+            return l;
+        }
+
+        private Button MakeButton(string text, int x, int y, int w, int h, bool accent)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = accent ? 0 : 1;
+            b.FlatAppearance.BorderColor = P.Border;
+            b.BackColor = accent ? P.Accent : P.Bar;
+            b.ForeColor = accent ? P.Bg : P.Text;
+            b.FlatAppearance.MouseOverBackColor = accent ? P.Mix(Color.White, P.Accent, 0.15f) : P.Hover;
+            b.FlatAppearance.MouseDownBackColor = accent ? P.Mix(Color.Black, P.Accent, 0.15f) : P.Shade(P.Bar, 10);
+            b.Location = new Point(x, y);
+            b.Size = new Size(w, h);
+            b.Cursor = Cursors.Hand;
+            b.UseVisualStyleBackColor = false;
+            return b;
+        }
+
+        private void SetSv(int x, int y)
+        {
+            sat = Math.Max(0.0, Math.Min(1.0, (double)x / Math.Max(1, sv.Width - 1)));
+            val = 1.0 - Math.Max(0.0, Math.Min(1.0, (double)y / Math.Max(1, sv.Height - 1)));
+            RefreshColor();
+        }
+
+        private void SetHue(int x)
+        {
+            hue = 360.0 * Math.Max(0.0, Math.Min(1.0, (double)x / Math.Max(1, hueBar.Width - 1)));
+            RefreshColor();
+        }
+
+        private void SetColor(Color c, bool setHex)
+        {
+            ColorToHsv(c, out hue, out sat, out val);
+
+            preview.BackColor = c;
+            rgb.Text = "R " + c.R + "   G " + c.G + "   B " + c.B;
+
+            if (setHex)
+            {
+                updating = true;
+                hex.Text = P.Hex(c);
+                updating = false;
+            }
+
+            sv.Invalidate();
+            hueBar.Invalidate();
+        }
+
+        private void RefreshColor()
+        {
+            Color c = FromHsv(hue, sat, val);
+            preview.BackColor = c;
+            rgb.Text = "R " + c.R + "   G " + c.G + "   B " + c.B;
+
+            updating = true;
+            hex.Text = P.Hex(c);
+            updating = false;
+
+            sv.Invalidate();
+            hueBar.Invalidate();
+        }
+
+        private void PaintSv(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Rectangle r = sv.ClientRectangle;
+            if (r.Width <= 0 || r.Height <= 0) return;
+
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (LinearGradientBrush b = new LinearGradientBrush(r, Color.White,
+                FromHsv(hue, 1, 1), LinearGradientMode.Horizontal))
+                g.FillRectangle(b, r);
+            using (LinearGradientBrush b = new LinearGradientBrush(r, Color.Transparent,
+                Color.Black, LinearGradientMode.Vertical))
+                g.FillRectangle(b, r);
+
+            float mx = (float)(sat * (r.Width - 1));
+            float my = (float)((1.0 - val) * (r.Height - 1));
+            using (Pen p = new Pen(Color.FromArgb(140, 0, 0, 0), 3f))
+                g.DrawEllipse(p, mx - 5f, my - 5f, 10f, 10f);
+            using (Pen p = new Pen(Color.White, 1.5f))
+                g.DrawEllipse(p, mx - 5f, my - 5f, 10f, 10f);
+        }
+
+        private void PaintHue(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            Rectangle r = hueBar.ClientRectangle;
+            if (r.Width <= 0) return;
+
+            Color[] stops = new Color[]
+            {
+                Color.FromArgb(255,0,0), Color.FromArgb(255,255,0),
+                Color.FromArgb(0,255,0), Color.FromArgb(0,255,255),
+                Color.FromArgb(0,0,255), Color.FromArgb(255,0,255),
+                Color.FromArgb(255,0,0)
+            };
+
+            float step = (float)r.Width / (stops.Length - 1);
+            for (int i = 0; i < stops.Length - 1; i++)
+            {
+                RectangleF seg = new RectangleF(i * step, 0, step + 1, r.Height);
+                using (LinearGradientBrush b = new LinearGradientBrush(seg, stops[i], stops[i + 1],
+                    LinearGradientMode.Horizontal))
+                    g.FillRectangle(b, seg);
+            }
+
+            float x = (float)(hue / 360.0 * (r.Width - 1));
+            using (Pen p = new Pen(Color.White, 2f))
+                g.DrawLine(p, x, 0, x, r.Height);
+            using (Pen p = new Pen(Color.FromArgb(120, 0, 0, 0)))
+                g.DrawRectangle(p, 0, 0, r.Width - 1, r.Height - 1);
+        }
+
+        private void PaintSwatches(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int i = 0; i < Presets.Length; i++)
+            {
+                int col = i % SwatchCols;
+                int row = i / SwatchCols;
+                Rectangle r = new Rectangle(col * (SwatchCell + SwatchGap),
+                    row * (SwatchCell + SwatchGap), SwatchCell, SwatchCell);
+
+                using (SolidBrush b = new SolidBrush(Presets[i]))
+                    g.FillRectangle(b, r);
+                using (Pen p = new Pen(P.Border))
+                    g.DrawRectangle(p, r);
+            }
+        }
+
+        private static Color FromHsv(double h, double s, double v)
+        {
+            h = ((h % 360) + 360) % 360;
+            if (s <= 0) { int q = (int)Math.Round(v * 255); return Color.FromArgb(q, q, q); }
+
+            double c = v * s;
+            double x = c * (1 - Math.Abs((h / 60.0) % 2 - 1));
+            double m = v - c;
+            double r = 0, g = 0, b = 0;
+
+            if (h < 60) { r = c; g = x; }
+            else if (h < 120) { r = x; g = c; }
+            else if (h < 180) { g = c; b = x; }
+            else if (h < 240) { g = x; b = c; }
+            else if (h < 300) { r = x; b = c; }
+            else { r = c; b = x; }
+
+            return Color.FromArgb(
+                (int)Math.Round((r + m) * 255),
+                (int)Math.Round((g + m) * 255),
+                (int)Math.Round((b + m) * 255));
+        }
+
+        private static void ColorToHsv(Color c, out double h, out double s, out double v)
+        {
+            double r = c.R / 255.0, g = c.G / 255.0, b = c.B / 255.0;
+            double max = Math.Max(r, Math.Max(g, b));
+            double min = Math.Min(r, Math.Min(g, b));
+            double d = max - min;
+
+            h = 0; s = max <= 0 ? 0 : d / max; v = max;
+            if (d <= 0) return;
+
+            if (max == r) h = 60 * (((g - b) / d) % 6);
+            else if (max == g) h = 60 * ((b - r) / d + 2);
+            else h = 60 * ((r - g) / d + 4);
+            if (h < 0) h += 360;
+        }
+    }
+
+    internal sealed class MiniSlider : Control
+    {
+        private double value = 1.0;
+        public event EventHandler ValueChanged;
+
+        public double Value
+        {
+            get { return value; }
+            set
+            {
+                double v = Math.Max(0.0, Math.Min(1.0, value));
+                if (Math.Abs(v - this.value) < 0.0001) return;
+                this.value = v;
+                Invalidate();
+                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public MiniSlider()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            Height = 22;
+            Cursor = Cursors.Hand;
+            BackColor = P.Bg;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int y = Height / 2;
+            int left = 6;
+            int right = Width - 6;
+            using (Pen p = new Pen(P.Border, 3f))
+                g.DrawLine(p, left, y, right, y);
+
+            float x = left + (float)(value * (right - left));
+            using (Pen p = new Pen(P.Accent, 3f))
+                g.DrawLine(p, left, y, x, y);
+
+            using (SolidBrush b = new SolidBrush(P.Text))
+                g.FillEllipse(b, x - 5f, y - 5f, 10f, 10f);
+            using (Pen p = new Pen(P.Accent, 1.5f))
+                g.DrawEllipse(p, x - 5f, y - 5f, 10f, 10f);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Capture = true;
+            SetFromX(e.X);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (Capture) SetFromX(e.X);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            Capture = false;
+        }
+
+        private void SetFromX(int x)
+        {
+            int left = 6;
+            int right = Width - 6;
+            if (right <= left) return;
+            Value = (double)(x - left) / (right - left);
+        }
+    }
+
+    // Square-crop chooser for non-square app icon images.
+    internal sealed class IconCropDialog : Form
+    {
+        private readonly Image source;
+        private readonly BufferedPanel stage;
+        private readonly BufferedPanel preview;
+        private readonly MiniSlider slider;
+
+        private double cropSize;
+        private double cropLeft;
+        private double cropTop;
+
+        private bool dragging;
+        private Point dragLast;
+
+        public IconCropDialog(Image image)
+        {
+            source = image;
+
+            Text = "Crop icon";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = P.Bg;
+            ForeColor = P.Text;
+            Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            ClientSize = new Size(560, 430);
+
+            double max = Math.Min(source.Width, source.Height);
+            cropSize = max;
+            cropLeft = (source.Width - max) / 2.0;
+            cropTop = (source.Height - max) / 2.0;
+
+            Label title = MakeLabel("Crop the icon to a square", 20, 18, 13f, FontStyle.Bold, P.Text);
+
+            stage = new BufferedPanel();
+            stage.Location = new Point(20, 46);
+            stage.Size = new Size(360, 300);
+            stage.BackColor = P.Bg;
+            stage.Cursor = Cursors.SizeAll;
+            stage.Paint += PaintStage;
+            stage.MouseDown += StageDown;
+            stage.MouseMove += StageMove;
+            stage.MouseUp += delegate { dragging = false; };
+            Controls.Add(stage);
+
+            MakeLabel("Preview", 400, 46, 9f, FontStyle.Regular, P.Muted);
+
+            preview = new BufferedPanel();
+            preview.Location = new Point(400, 68);
+            preview.Size = new Size(140, 140);
+            preview.BackColor = P.Bg;
+            preview.Paint += PaintPreview;
+            Controls.Add(preview);
+
+            MakeLabel("Crop size", 400, 222, 9f, FontStyle.Regular, P.Muted);
+
+            slider = new MiniSlider();
+            slider.Location = new Point(400, 244);
+            slider.Size = new Size(140, 22);
+            slider.Value = 1.0;
+            slider.ValueChanged += delegate
+            {
+                double centerX = cropLeft + cropSize / 2.0;
+                double centerY = cropTop + cropSize / 2.0;
+                double minSize = Math.Min(source.Width, source.Height);
+
+                cropSize = minSize * (0.10 + 0.90 * slider.Value);
+                cropLeft = centerX - cropSize / 2.0;
+                cropTop = centerY - cropSize / 2.0;
+                ClampCrop();
+                stage.Invalidate();
+                preview.Invalidate();
+            };
+            Controls.Add(slider);
+
+            Label hint = MakeLabel("Drag the square to choose which part of the image becomes the icon.",
+                20, 358, 9f, FontStyle.Regular, P.Muted);
+            hint.MaximumSize = new Size(320, 0);
+
+            Button ok = MakeButton("Use icon", 348, 396, 96, 30, true);
+            ok.Click += delegate { DialogResult = DialogResult.OK; };
+            Controls.Add(ok);
+
+            Button cancel = MakeButton("Cancel", 454, 396, 86, 30, false);
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; };
+            Controls.Add(cancel);
+
+            AcceptButton = ok;
+            CancelButton = cancel;
+            HandleCreated += delegate { WindowChrome.Apply(this); };
+        }
+
+        private Label MakeLabel(string text, int x, int y, float size, FontStyle style, Color fore)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.AutoSize = true;
+            l.Font = new Font("Segoe UI", size, style, GraphicsUnit.Point);
+            l.ForeColor = fore;
+            l.BackColor = Color.Transparent;
+            l.Location = new Point(x, y);
+            Controls.Add(l);
+            return l;
+        }
+
+        private Button MakeButton(string text, int x, int y, int w, int h, bool accent)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = accent ? 0 : 1;
+            b.FlatAppearance.BorderColor = P.Border;
+            b.BackColor = accent ? P.Accent : P.Bar;
+            b.ForeColor = accent ? P.Bg : P.Text;
+            b.FlatAppearance.MouseOverBackColor = accent ? P.Mix(Color.White, P.Accent, 0.15f) : P.Hover;
+            b.FlatAppearance.MouseDownBackColor = accent ? P.Mix(Color.Black, P.Accent, 0.15f) : P.Shade(P.Bar, 10);
+            b.Location = new Point(x, y);
+            b.Size = new Size(w, h);
+            b.Cursor = Cursors.Hand;
+            b.UseVisualStyleBackColor = false;
+            return b;
+        }
+
+        private RectangleF DisplayRect()
+        {
+            float pad = 14f;
+            float availW = stage.Width - pad * 2f;
+            float availH = stage.Height - pad * 2f;
+            float scale = Math.Min(availW / source.Width, availH / source.Height);
+            float w = source.Width * scale;
+            float h = source.Height * scale;
+            return new RectangleF((stage.Width - w) / 2f, (stage.Height - h) / 2f, w, h);
+        }
+
+        private RectangleF CropDisplayRect(RectangleF disp)
+        {
+            float scale = disp.Width / source.Width;
+            return new RectangleF(disp.X + (float)(cropLeft * scale),
+                disp.Y + (float)(cropTop * scale),
+                (float)(cropSize * scale), (float)(cropSize * scale));
+        }
+
+        private void ClampCrop()
+        {
+            double max = Math.Min(source.Width, source.Height);
+            cropSize = Math.Max(8.0, Math.Min(max, cropSize));
+            cropLeft = Math.Max(0.0, Math.Min(source.Width - cropSize, cropLeft));
+            cropTop = Math.Max(0.0, Math.Min(source.Height - cropSize, cropTop));
+        }
+
+        private void PaintStage(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+
+            using (SolidBrush bg = new SolidBrush(P.Bg))
+                g.FillRectangle(bg, stage.ClientRectangle);
+
+            RectangleF disp = DisplayRect();
+            g.DrawImage(source, disp);
+            RectangleF crop = CropDisplayRect(disp);
+
+            using (SolidBrush dim = new SolidBrush(Color.FromArgb(150, 0, 0, 0)))
+            {
+                g.FillRectangle(dim, 0, 0, stage.Width, crop.Top);
+                g.FillRectangle(dim, 0, crop.Bottom, stage.Width, stage.Height - crop.Bottom);
+                g.FillRectangle(dim, 0, crop.Top, crop.Left, crop.Height);
+                g.FillRectangle(dim, crop.Right, crop.Top, stage.Width - crop.Right, crop.Height);
+            }
+
+            using (Pen p = new Pen(P.Accent, 2f))
+                g.DrawRectangle(p, crop.X, crop.Y, crop.Width, crop.Height);
+
+            using (SolidBrush b = new SolidBrush(P.Accent))
+            {
+                float s = 4f;
+                g.FillRectangle(b, crop.X - s / 2, crop.Y - s / 2, s, s);
+                g.FillRectangle(b, crop.Right - s / 2, crop.Y - s / 2, s, s);
+                g.FillRectangle(b, crop.X - s / 2, crop.Bottom - s / 2, s, s);
+                g.FillRectangle(b, crop.Right - s / 2, crop.Bottom - s / 2, s, s);
+            }
+        }
+
+        private void PaintPreview(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            int s = preview.Width;
+            g.DrawImage(source, new Rectangle(0, 0, s, s),
+                new Rectangle((int)Math.Round(cropLeft), (int)Math.Round(cropTop),
+                    Math.Max(1, (int)Math.Round(cropSize)),
+                    Math.Max(1, (int)Math.Round(cropSize))),
+                GraphicsUnit.Pixel);
+
+            using (Pen p = new Pen(P.Border))
+                g.DrawRectangle(p, 0, 0, s - 1, s - 1);
+        }
+
+        private void StageDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left) return;
+
+            RectangleF disp = DisplayRect();
+            RectangleF crop = CropDisplayRect(disp);
+            if (!crop.Contains(e.Location)) return;
+
+            dragging = true;
+            dragLast = e.Location;
+            stage.Capture = true;
+        }
+
+        private void StageMove(object sender, MouseEventArgs e)
+        {
+            if (!dragging) return;
+
+            RectangleF disp = DisplayRect();
+            float scale = disp.Width / source.Width;
+            if (scale <= 0) return;
+
+            cropLeft += (e.X - dragLast.X) / scale;
+            cropTop += (e.Y - dragLast.Y) / scale;
+            dragLast = e.Location;
+
+            ClampCrop();
+            stage.Invalidate();
+            preview.Invalidate();
+        }
+
+        public Bitmap CreateResult()
+        {
+            int s = Math.Max(1, (int)Math.Round(cropSize));
+            Bitmap bmp = new Bitmap(s, s, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.DrawImage(source, new Rectangle(0, 0, s, s),
+                    new Rectangle((int)Math.Round(cropLeft), (int)Math.Round(cropTop),
+                        s, s), GraphicsUnit.Pixel);
+            }
+            return bmp;
+        }
+    }
+
+    // Rounded card used to group the Settings page into clear sections.
+    internal sealed class SettingsCard : Panel
+    {
+        public SettingsCard()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = P.Bar;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(P.Editor);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            float rad = 10f;
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                path.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
+                path.AddArc(r.Right - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
+                path.AddArc(r.Right - rad * 2, r.Bottom - rad * 2, rad * 2, rad * 2, 0, 90);
+                path.AddArc(r.X, r.Bottom - rad * 2, rad * 2, rad * 2, 90, 90);
+                path.CloseFigure();
+
+                using (SolidBrush b = new SolidBrush(P.Bar))
+                    e.Graphics.FillPath(b, path);
+                using (Pen p = new Pen(P.Border))
+                    e.Graphics.DrawPath(p, path);
             }
         }
     }
@@ -929,6 +1674,12 @@ namespace Inkwell
                 SendMessage(Handle, EM_SETSCROLLPOS, IntPtr.Zero, buf);
             }
             finally { Marshal.FreeHGlobal(buf); }
+        }
+
+        public void ScrollToTop()
+        {
+            if (!IsHandleCreated) return;
+            SetScrollY(0);
         }
 
         private void StepWheelScroll()
@@ -1615,6 +2366,7 @@ namespace Inkwell
         private Button bCheckUpdate;
         private CheckBox chkAutoUpdate;
         private CheckBox chkSmoothScroll;
+        private CheckBox chkOpenTop;
         private Label updateStatus;
         private bool updateBusy;
         private PictureBox iconPreview;
@@ -1771,9 +2523,24 @@ namespace Inkwell
             if (IsRichPath(path)) box.LoadFile(path, RichTextBoxStreamType.RichText);
             else box.Text = File.ReadAllText(path);
 
-            box.SelectionStart = box.TextLength;
-            box.SelectionLength = 0;
+            PositionAfterLoad(box);
             box.SelectionColor = P.Text;
+        }
+
+        private static void PositionAfterLoad(RichTextBox box)
+        {
+            if (P.OpenAtTop)
+            {
+                box.SelectionStart = 0;
+                box.SelectionLength = 0;
+                InkBox ink = box as InkBox;
+                if (ink != null) ink.ScrollToTop();
+            }
+            else
+            {
+                box.SelectionStart = box.TextLength;
+                box.SelectionLength = 0;
+            }
         }
 
         private void LoadFileIntoActive(string path)
@@ -1925,48 +2692,40 @@ namespace Inkwell
             UpdateSettingsControls();
         }
 
-        private Label SettingsLabel(string text, int x, int y, float size, FontStyle style, bool muted)
+        private Label SettingsLabel(Control parent, string text, int x, int y, float size, FontStyle style, bool muted)
         {
             Label l = new Label();
             l.AutoSize = true;
             l.Text = text;
             l.Font = new Font("Segoe UI", size, style, GraphicsUnit.Point);
             l.ForeColor = muted ? P.Muted : P.Text;
+            l.BackColor = Color.Transparent;
             if (muted)
             {
                 l.Tag = "muted";
-                l.MaximumSize = new Size(860, 0);
+                int maxW = (parent is SettingsCard) ? parent.Width - x - 22 : 820;
+                l.MaximumSize = new Size(Math.Max(120, maxW), 0);
             }
             l.Location = new Point(x, y);
-            settingsPanel.Controls.Add(l);
+            parent.Controls.Add(l);
             return l;
         }
 
-        private void SettingsRule(int y)
-        {
-            Panel line = new Panel();
-            line.Tag = "rule";
-            line.Location = new Point(36, y);
-            line.Size = new Size(880, 1);
-            line.BackColor = P.Border;
-            settingsPanel.Controls.Add(line);
-        }
-
-        private CheckBox SettingsCheck(string text, int x, int y)
+        private CheckBox SettingsCheck(Control parent, string text, int x, int y)
         {
             CheckBox c = new CheckBox();
             c.Text = text;
             c.AutoSize = true;
             c.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
             c.ForeColor = P.Text;
-            c.BackColor = P.Editor;
+            c.BackColor = P.Bar;
             c.Cursor = Cursors.Hand;
             c.Location = new Point(x, y);
-            settingsPanel.Controls.Add(c);
+            parent.Controls.Add(c);
             return c;
         }
 
-        private Button SettingsButton(string text, int x, int y, int w, int h, EventHandler click)
+        private Button SettingsButton(Control parent, string text, int x, int y, int w, int h, EventHandler click)
         {
             Button b = new Button();
             b.Text = text;
@@ -1983,8 +2742,18 @@ namespace Inkwell
             b.Cursor = Cursors.Hand;
             b.UseVisualStyleBackColor = false;
             b.Click += click;
-            settingsPanel.Controls.Add(b);
+            parent.Controls.Add(b);
             return b;
+        }
+
+        private SettingsCard SettingsSection(string title, int y, int h)
+        {
+            SettingsCard card = new SettingsCard();
+            card.Location = new Point(34, y);
+            card.Size = new Size(760, h);
+            settingsPanel.Controls.Add(card);
+            SettingsLabel(card, title, 18, 14, 11.5f, FontStyle.Bold, false);
+            return card;
         }
 
         private void BuildSettings()
@@ -1999,84 +2768,87 @@ namespace Inkwell
                 catch { }
             };
 
-            SettingsLabel("Settings", 34, 24, 24f, FontStyle.Bold, false);
-            SettingsLabel("Appearance, behaviour and updates. Press Esc or click a tab to go back.",
+            SettingsLabel(settingsPanel, "Settings", 34, 24, 24f, FontStyle.Bold, false);
+            SettingsLabel(settingsPanel, "Appearance, behaviour and updates. Press Esc or click a tab to go back.",
                 36, 70, 9.75f, FontStyle.Regular, true);
 
-            SettingsLabel("Appearance", 34, 112, 11.5f, FontStyle.Bold, false);
+            SettingsCard appearance = SettingsSection("Appearance", 104, 208);
+            SettingsLabel(appearance, "Accent colour", 18, 52, 9.75f, FontStyle.Regular, false);
+            bAccent = SettingsButton(appearance, "", 220, 44, 120, 32, delegate { PickThemeColor(0); });
 
-            SettingsLabel("Accent colour", 36, 148, 9.75f, FontStyle.Regular, false);
-            bAccent = SettingsButton("", 250, 140, 120, 32, delegate { PickThemeColor(0); });
+            SettingsLabel(appearance, "Background colour", 18, 90, 9.75f, FontStyle.Regular, false);
+            bBg = SettingsButton(appearance, "", 220, 82, 120, 32, delegate { PickThemeColor(1); });
 
-            SettingsLabel("Background colour", 36, 186, 9.75f, FontStyle.Regular, false);
-            bBg = SettingsButton("", 250, 178, 120, 32, delegate { PickThemeColor(1); });
+            SettingsLabel(appearance, "Text colour", 18, 128, 9.75f, FontStyle.Regular, false);
+            bText = SettingsButton(appearance, "", 220, 120, 120, 32, delegate { PickThemeColor(2); });
 
-            SettingsLabel("Text colour", 36, 224, 9.75f, FontStyle.Regular, false);
-            bText = SettingsButton("", 250, 216, 120, 32, delegate { PickThemeColor(2); });
-
-            bResetTheme = SettingsButton("Reset colours", 36, 258, 140, 32,
+            bResetTheme = SettingsButton(appearance, "Reset colours", 18, 160, 140, 32,
                 delegate { P.ResetTheme(); AfterThemeChange(); });
 
-            SettingsRule(312);
-
-            SettingsLabel("App icon", 34, 332, 11.5f, FontStyle.Bold, false);
+            SettingsCard icon = SettingsSection("App icon", 328, 150);
 
             iconPreview = new PictureBox();
-            iconPreview.Location = new Point(36, 366);
-            iconPreview.Size = new Size(52, 52);
+            iconPreview.Location = new Point(18, 48);
+            iconPreview.Size = new Size(56, 56);
             iconPreview.SizeMode = PictureBoxSizeMode.Zoom;
             iconPreview.BackColor = P.Bar;
             iconPreview.BorderStyle = BorderStyle.FixedSingle;
-            settingsPanel.Controls.Add(iconPreview);
+            icon.Controls.Add(iconPreview);
 
-            bPickIcon = SettingsButton("Choose icon…", 104, 366, 128, 32,
+            bPickIcon = SettingsButton(icon, "Choose icon…", 88, 48, 132, 32,
                 delegate { PickIcon(); });
-            bResetIcon = SettingsButton("Reset icon", 240, 366, 108, 32,
+            bResetIcon = SettingsButton(icon, "Reset icon", 228, 48, 108, 32,
                 delegate { ResetIcon(); });
 
-            SettingsLabel("Shown in the title bar and taskbar, and on shortcuts that point at Inkwell.exe.",
-                36, 426, 9f, FontStyle.Regular, true);
+            SettingsLabel(icon, "Shown in the title bar and taskbar, and on shortcuts that point at Inkwell.exe. Non-square images can be cropped.",
+                18, 114, 9f, FontStyle.Regular, true);
 
-            SettingsRule(462);
+            SettingsCard behaviour = SettingsSection("Behaviour", 494, 158);
 
-            SettingsLabel("Behaviour", 34, 482, 11.5f, FontStyle.Bold, false);
+            chkOpenTop = SettingsCheck(behaviour, "Open files at the top", 18, 46);
+            chkOpenTop.Checked = P.OpenAtTop;
+            chkOpenTop.CheckedChanged += delegate
+            {
+                P.OpenAtTop = chkOpenTop.Checked;
+                P.Save(dataDir);
+            };
+            SettingsLabel(behaviour, "When off, files open scrolled to the end.",
+                18, 72, 9f, FontStyle.Regular, true);
 
-            chkSmoothScroll = SettingsCheck("Smooth scrolling with the mouse wheel", 36, 514);
+            chkSmoothScroll = SettingsCheck(behaviour, "Smooth scrolling with the mouse wheel", 18, 100);
             chkSmoothScroll.Checked = P.SmoothScroll;
             chkSmoothScroll.CheckedChanged += delegate
             {
                 P.SmoothScroll = chkSmoothScroll.Checked;
                 P.Save(dataDir);
             };
-            SettingsLabel("Turn off for instant, line-by-line wheel scrolling.",
-                36, 542, 9f, FontStyle.Regular, true);
+            SettingsLabel(behaviour, "Turn off for the standard Windows wheel behaviour.",
+                18, 126, 9f, FontStyle.Regular, true);
 
-            SettingsRule(578);
+            SettingsCard def = SettingsSection("Default app", 668, 162);
+            SettingsLabel(def, "Adds Inkwell to the “Open with” menu for text files and registers it with Windows Default apps.",
+                18, 46, 9f, FontStyle.Regular, true);
 
-            SettingsLabel("Default app", 34, 598, 11.5f, FontStyle.Bold, false);
-            SettingsLabel("Adds Inkwell to the “Open with” menu for text files and registers it with Windows Default apps.",
-                36, 630, 9f, FontStyle.Regular, true);
-
-            bDefaultApp = SettingsButton("Make default editor", 36, 664, 160, 32,
+            bDefaultApp = SettingsButton(def, "Make default editor", 18, 80, 160, 32,
                 delegate { SetAsDefaultEditor(); });
-            bOpenWith = SettingsButton("Open with…", 204, 664, 110, 32,
+            bOpenWith = SettingsButton(def, "Open with…", 186, 80, 110, 32,
                 delegate { ShowOpenWith(); });
 
             setStatus.AutoSize = true;
-            setStatus.MaximumSize = new Size(860, 0);
+            setStatus.MaximumSize = new Size(724, 0);
             setStatus.Text = "";
             setStatus.Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
             setStatus.ForeColor = P.Muted;
-            setStatus.Location = new Point(36, 706);
-            settingsPanel.Controls.Add(setStatus);
+            setStatus.BackColor = Color.Transparent;
+            setStatus.Tag = "muted";
+            setStatus.Location = new Point(18, 120);
+            def.Controls.Add(setStatus);
 
-            SettingsRule(746);
+            SettingsCard updates = SettingsSection("Updates", 846, 178);
+            SettingsLabel(updates, "Inkwell v" + Updater.CurrentText + "  ·  github.com/" + Updater.Repo,
+                18, 46, 9f, FontStyle.Regular, true);
 
-            SettingsLabel("Updates", 34, 766, 11.5f, FontStyle.Bold, false);
-            SettingsLabel("Inkwell v" + Updater.CurrentText + "  ·  github.com/" + Updater.Repo,
-                36, 800, 9f, FontStyle.Regular, true);
-
-            chkAutoUpdate = SettingsCheck("Check GitHub and install updates automatically", 36, 830);
+            chkAutoUpdate = SettingsCheck(updates, "Check GitHub and install updates automatically", 18, 72);
             chkAutoUpdate.Checked = P.AutoUpdate;
             chkAutoUpdate.CheckedChanged += delegate
             {
@@ -2085,17 +2857,19 @@ namespace Inkwell
                 if (P.AutoUpdate) BeginUpdateCheck(false);
             };
 
-            bCheckUpdate = SettingsButton("Check now", 36, 862, 120, 32,
+            bCheckUpdate = SettingsButton(updates, "Check now", 18, 102, 120, 32,
                 delegate { BeginUpdateCheck(true); });
 
             updateStatus = new Label();
             updateStatus.AutoSize = true;
-            updateStatus.MaximumSize = new Size(860, 0);
+            updateStatus.MaximumSize = new Size(724, 0);
             updateStatus.Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
             updateStatus.ForeColor = P.Muted;
-            updateStatus.Location = new Point(36, 906);
+            updateStatus.BackColor = Color.Transparent;
+            updateStatus.Tag = "keep";
+            updateStatus.Location = new Point(18, 142);
             updateStatus.Text = "";
-            settingsPanel.Controls.Add(updateStatus);
+            updates.Controls.Add(updateStatus);
 
             editorHost.Controls.Add(settingsPanel);
         }
@@ -2242,23 +3016,21 @@ namespace Inkwell
 
         private void PickThemeColor(int which)
         {
-            using (ColorDialog dlg = new ColorDialog())
-            {
-                dlg.FullOpen = true;
-                if (which == 0) dlg.Color = P.Accent;
-                else if (which == 1) dlg.Color = P.Bg;
-                else dlg.Color = P.Text;
+            Color initial = which == 0 ? P.Accent : (which == 1 ? P.Bg : P.Text);
+            string title = which == 0 ? "Accent colour" : (which == 1 ? "Background colour" : "Text colour");
 
+            using (ColorPickerDialog dlg = new ColorPickerDialog(initial, title))
+            {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
                 Color bg = P.Bg;
                 Color accent = P.Accent;
                 Color text = P.Text;
 
-                if (which == 0) accent = dlg.Color;
+                if (which == 0) accent = dlg.Result;
                 else if (which == 1)
                 {
-                    bg = dlg.Color;
+                    bg = dlg.Result;
 
                     // Keep the text readable against the new background.
                     float diff = Math.Abs(text.GetBrightness() - bg.GetBrightness());
@@ -2269,7 +3041,7 @@ namespace Inkwell
                             : Color.FromArgb(24, 24, 28);
                     }
                 }
-                else text = dlg.Color;
+                else text = dlg.Result;
 
                 P.SetTheme(bg, accent, text);
                 AfterThemeChange();
@@ -2385,38 +3157,8 @@ namespace Inkwell
             }
 
             settingsPanel.BackColor = P.Editor;
-            foreach (Control c in settingsPanel.Controls)
-            {
-                Label l = c as Label;
-                if (l != null)
-                {
-                    l.ForeColor = (l.Tag as string) == "muted" ? P.Muted : P.Text;
-                    continue;
-                }
+            ThemeSettings(settingsPanel);
 
-                Button b = c as Button;
-                if (b != null)
-                {
-                    b.BackColor = P.Bar;
-                    b.ForeColor = P.Text;
-                    b.FlatAppearance.BorderColor = P.Border;
-                    b.FlatAppearance.MouseOverBackColor = P.Hover;
-                    b.FlatAppearance.MouseDownBackColor = P.Shade(P.Bar, 10);
-                    continue;
-                }
-
-                CheckBox cb = c as CheckBox;
-                if (cb != null)
-                {
-                    cb.BackColor = P.Editor;
-                    cb.ForeColor = P.Text;
-                    continue;
-                }
-
-                Panel rule = c as Panel;
-                if (rule != null && (rule.Tag as string) == "rule")
-                    rule.BackColor = P.Border;
-            }
             iconPreview.BackColor = P.Bar;
 
             foreach (Doc d in docs)
@@ -2459,6 +3201,53 @@ namespace Inkwell
             }
         }
 
+        private void ThemeSettings(Control parent)
+        {
+            foreach (Control c in parent.Controls)
+            {
+                SettingsCard card = c as SettingsCard;
+                if (card != null)
+                {
+                    card.BackColor = P.Bar;
+                    card.Invalidate();
+                }
+
+                Label l = c as Label;
+                if (l != null)
+                {
+                    string tag = l.Tag as string;
+                    if (tag != "keep")
+                        l.ForeColor = tag == "muted" ? P.Muted : P.Text;
+                    continue;
+                }
+
+                Button b = c as Button;
+                if (b != null)
+                {
+                    b.BackColor = P.Bar;
+                    b.ForeColor = P.Text;
+                    b.FlatAppearance.BorderColor = P.Border;
+                    b.FlatAppearance.MouseOverBackColor = P.Hover;
+                    b.FlatAppearance.MouseDownBackColor = P.Shade(P.Bar, 10);
+                    continue;
+                }
+
+                CheckBox cb = c as CheckBox;
+                if (cb != null)
+                {
+                    cb.BackColor = P.Bar;
+                    cb.ForeColor = P.Text;
+                    continue;
+                }
+
+                Panel rule = c as Panel;
+                if (rule != null && (rule.Tag as string) == "rule")
+                    rule.BackColor = P.Border;
+
+                if (c.HasChildren) ThemeSettings(c);
+            }
+        }
+
         private void UpdateSettingsControls()
         {
             ThemeColorButton(bAccent, P.Accent);
@@ -2467,12 +3256,27 @@ namespace Inkwell
 
             if (chkAutoUpdate != null) chkAutoUpdate.Checked = P.AutoUpdate;
             if (chkSmoothScroll != null) chkSmoothScroll.Checked = P.SmoothScroll;
+            if (chkOpenTop != null) chkOpenTop.Checked = P.OpenAtTop;
             if (updateStatus != null) updateStatus.ForeColor = P.Muted;
 
             if (iconPreview != null)
             {
                 Image old = iconPreview.Image;
-                iconPreview.Image = Icon == null ? null : Icon.ToBitmap();
+                Image fresh = null;
+
+                string path = P.IconPath(dataDir);
+                if (path != null && File.Exists(path) && !path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        using (Image img = Image.FromFile(path))
+                            fresh = new Bitmap(img);
+                    }
+                    catch { }
+                }
+                if (fresh == null) fresh = Icon == null ? null : Icon.ToBitmap();
+
+                iconPreview.Image = fresh;
                 if (old != null) old.Dispose();
             }
 
@@ -2486,8 +3290,8 @@ namespace Inkwell
             b.Text = "#" + P.Hex(c);
             b.ForeColor = c.GetBrightness() < 0.55f ? Color.White : Color.Black;
             b.FlatAppearance.BorderColor = P.Border;
-            b.FlatAppearance.MouseOverBackColor = P.Mix(c, Color.White, 0.14f);
-            b.FlatAppearance.MouseDownBackColor = P.Mix(c, Color.Black, 0.14f);
+            b.FlatAppearance.MouseOverBackColor = P.Mix(Color.White, c, 0.14f);
+            b.FlatAppearance.MouseDownBackColor = P.Mix(Color.Black, c, 0.14f);
         }
 
         private void ApplyIcon()
@@ -2502,7 +3306,8 @@ namespace Inkwell
                     else
                     {
                         using (Bitmap bmp = new Bitmap(path))
-                            Icon = Icon.FromHandle(bmp.GetHicon());
+                        using (Bitmap square = SquareThumb(bmp, 256))
+                            Icon = Icon.FromHandle(square.GetHicon());
                     }
                 }
                 else
@@ -2542,57 +3347,75 @@ namespace Inkwell
 
             try
             {
-                string iconPath = Path.Combine(dataDir, "icon.ico");
-
-                // Load the picture before deleting old icon files, otherwise
-                // choosing the icon that is already in use would delete the source.
                 Image image = null;
+                Bitmap final = null;
                 try
                 {
+                    // Load before touching old icon files, otherwise choosing the
+                    // icon that is already in use would delete the source.
                     if (ext == ".ico") image = LoadIcoImage(source);
                     if (image == null)
                     {
-                        // Bitmap copy so the file is not kept locked.
                         using (Image raw = Image.FromFile(source))
                             image = new Bitmap(raw);
                     }
 
+                    if (image.Width != image.Height)
+                    {
+                        using (IconCropDialog dlg = new IconCropDialog(image))
+                        {
+                            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                            final = dlg.CreateResult();
+                        }
+                    }
+                    else
+                    {
+                        final = new Bitmap(image);
+                    }
+
+                    string pngPath = Path.Combine(dataDir, "icon.png");
+                    string icoPath = Path.Combine(dataDir, "icon.ico");
+
                     foreach (string e in P.IconExtensions)
                     {
                         string old = Path.Combine(dataDir, "icon" + e);
-                        if (old != iconPath && File.Exists(old)) File.Delete(old);
+                        if (File.Exists(old)) File.Delete(old);
                     }
 
-                    File.WriteAllBytes(iconPath, BuildIco(image));
+                    // Keep the full-resolution square crop as the source, and
+                    // pack the standard icon sizes for Windows.
+                    final.Save(pngPath, ImageFormat.Png);
+                    File.WriteAllBytes(icoPath, BuildIco(final));
+
+                    P.IconFile = "icon.png";
+                    P.Save(dataDir);
+                    ApplyIcon();
+
+                    string error;
+                    bool patched = ApplyExeIcon(icoPath, out error);
+                    UpdateShortcuts(icoPath);
+                    NotifyShell();
+
+                    if (patched)
+                    {
+                        try
+                        {
+                            File.WriteAllText(Path.Combine(dataDir, "icon.applied"),
+                                new FileInfo(icoPath).Length + ":" +
+                                File.GetLastWriteTimeUtc(icoPath).Ticks.ToString());
+                        }
+                        catch { }
+                    }
+
+                    setStatus.Text = patched
+                        ? "Icon updated in the title bar, exe and shortcuts."
+                        : "Icon updated in the app, but the exe icon could not be changed: " + error;
                 }
                 finally
                 {
+                    if (final != null) final.Dispose();
                     if (image != null) image.Dispose();
                 }
-
-                P.IconFile = "icon.ico";
-                P.Save(dataDir);
-                ApplyIcon();
-
-                string error;
-                bool patched = ApplyExeIcon(iconPath, out error);
-                UpdateShortcuts(iconPath);
-                NotifyShell();
-
-                if (patched)
-                {
-                    try
-                    {
-                        File.WriteAllText(Path.Combine(dataDir, "icon.applied"),
-                            new FileInfo(iconPath).Length + ":" +
-                            File.GetLastWriteTimeUtc(iconPath).Ticks.ToString());
-                    }
-                    catch { }
-                }
-
-                setStatus.Text = patched
-                    ? "Icon updated in the title bar, exe and shortcuts."
-                    : "Icon updated in the app, but the exe icon could not be changed: " + error;
             }
             catch (Exception ex)
             {
@@ -4100,8 +4923,7 @@ namespace Inkwell
             try
             {
                 d.Box.LoadFile(d.FilePath, RichTextBoxStreamType.RichText);
-                d.Box.SelectionStart = d.Box.TextLength;
-                d.Box.SelectionLength = 0;
+                PositionAfterLoad(d.Box);
                 d.Box.SelectionColor = P.Text;
             }
             catch { }
@@ -4410,11 +5232,9 @@ namespace Inkwell
         private void PickCustomColor()
         {
             if (!HasFormatTarget()) return;
-            using (ColorDialog dlg = new ColorDialog())
+            using (ColorPickerDialog dlg = new ColorPickerDialog(rtf.SelectionColor, "Text colour"))
             {
-                dlg.Color = rtf.SelectionColor;
-                dlg.FullOpen = true;
-                if (dlg.ShowDialog(this) == DialogResult.OK) ApplyColor(dlg.Color);
+                if (dlg.ShowDialog(this) == DialogResult.OK) ApplyColor(dlg.Result);
             }
         }
 

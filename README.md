@@ -9,6 +9,8 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
 - **Auto-update** — on launch it checks the public GitHub release, downloads a
   newer build in the background and offers to restart into it. Toggle it in
   *Settings → Updates*; **Check now** is there too. No reinstall needed.
+- **Opens at the top** — files start scrolled to the beginning. Prefer the old
+  behaviour (jump to the end)? Turn it off in *Settings → Behaviour*.
 - **Drag & drop** — drop one or more `.txt`, `.md`, `.log`, `.csv`, `.json`,
   `.rtf`, `.inkwell` (and other plain-text) files anywhere on the window. If the
   current tab is empty it is filled in place; otherwise each file opens in its
@@ -36,8 +38,13 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
   (press **Esc** or click a tab to go back).
   The same page
   also lets you choose a custom app icon (`.ico`, `.png`, `.jpg`, `.bmp` or `.gif`).
-  Under **Behaviour** you can switch smooth mouse-wheel scrolling off for the
-  standard, instant Windows wheel behaviour.
+  Non-square images open a crop window where you can drag the square and change
+  its size; the full-resolution square crop is kept as `icon.png` and the usual
+  Windows icon sizes are packed from it.
+  Colours use an in-app picker with a saturation/value square, hue strip,
+  presets, hex and RGB readout.
+  Under **Behaviour** you can toggle *Open files at the top* and switch smooth
+  mouse-wheel scrolling off for the standard, instant Windows wheel behaviour.
   The icon is used in the title bar and taskbar, and is also written into
   `Inkwell.exe` and into any shortcut that points at it (Desktop, Start menu,
   taskbar), so Explorer shows it too.
@@ -100,6 +107,7 @@ folder yourself if you also want to remove the notes and settings.
 %APPDATA%\Inkwell\window.txt       window size / position
 %APPDATA%\Inkwell\settings.txt     theme colours + chosen app icon
 %APPDATA%\Inkwell\icon.ico         icon used inside the exe / shortcuts
+%APPDATA%\Inkwell\icon.png         full-resolution square icon source (if you chose an image)
 %APPDATA%\Inkwell\icon.*           the image you chose
 %APPDATA%\Inkwell\icon.applied     remembers the exe was already patched
 ```
