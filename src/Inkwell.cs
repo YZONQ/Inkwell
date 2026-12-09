@@ -52,6 +52,12 @@ namespace Inkwell
         // Open documents scrolled to the top instead of the end.
         public static bool OpenAtTop = true;
 
+        // Draw the optional slim editor scrollbar.
+        public static bool ShowScrollbar = false;
+
+        // Show line numbers in the left gutter.
+        public static bool ShowLineNumbers = true;
+
         public static readonly string[] IconExtensions =
             new string[] { ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".gif" };
 
@@ -158,6 +164,8 @@ namespace Inkwell
             SkippedUpdate = "";
             SmoothScroll = true;
             OpenAtTop = true;
+            ShowScrollbar = false;
+            ShowLineNumbers = true;
 
             try
             {
@@ -182,6 +190,7 @@ namespace Inkwell
                     else if (key == "skipped") SkippedUpdate = val;
                     else if (key == "smoothscroll") SmoothScroll = val != "0";
                     else if (key == "openattop") OpenAtTop = val != "0";
+                    else if (key == "linenumbers") ShowLineNumbers = val != "0";
                 }
                 SetTheme(bg, accent, text);
             }
@@ -202,7 +211,8 @@ namespace Inkwell
                     "autoupdate=" + (AutoUpdate ? "1" : "0"),
                     "skipped=" + SkippedUpdate,
                     "smoothscroll=" + (SmoothScroll ? "1" : "0"),
-                    "openattop=" + (OpenAtTop ? "1" : "0")
+                    "openattop=" + (OpenAtTop ? "1" : "0"),
+                    "linenumbers=" + (ShowLineNumbers ? "1" : "0")
                 });
             }
             catch { }
@@ -1609,6 +1619,7 @@ namespace Inkwell
         private const int EM_GETSCROLLPOS = 0x04DD;
         private const int EM_SETSCROLLPOS = 0x04DE;
         private const int EM_SETMARGINS = 0x00D3;
+        private const int EC_LEFTMARGIN = 0x0001;
         private const int EC_RIGHTMARGIN = 0x0002;
         private const int SB_VERT = 1;
         private const int MK_LBUTTON = 0x0001;
@@ -1666,6 +1677,9 @@ namespace Inkwell
         private bool sbHover;
         private bool sbDrag;
         private int sbDragOffset;
+        private int gutterPx = 42;
+        private int rightMarginPx = 14;
+        private readonly Font lineFont = new Font("Segoe UI", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
         private readonly System.Windows.Forms.Timer wheelTimer = new System.Windows.Forms.Timer();
 
         public InkBox()
@@ -1680,6 +1694,7 @@ namespace Inkwell
             {
                 wheelTimer.Stop();
                 wheelTimer.Dispose();
+                lineFont.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -1717,7 +1732,7 @@ namespace Inkwell
 
         private Rectangle ScrollbarZone()
         {
-            return new Rectangle(Math.Max(0, Width - 16), 0, 16, Height);
+            return new Rectangle(Math.Max(0, Width - 20), 0, 20, Height);
         }
 
         private bool GetScroll(out SCROLLINFO info)
@@ -1735,13 +1750,13 @@ namespace Inkwell
             if (h <= 0 || total <= 0) return Rectangle.Empty;
 
             int thumbH = (int)Math.Round(h * info.nPage / total);
-            thumbH = Math.Max(28, Math.Min(h - 8, thumbH));
+            thumbH = Math.Max(32, Math.Min(h - 8, thumbH));
 
             int travel = h - thumbH - 8;
             double frac = info.nMax <= 0 ? 0 : (double)info.nPos / info.nMax;
             frac = Math.Max(0, Math.Min(1, frac));
 
-            return new Rectangle(Width - 10, 4 + (int)Math.Round(travel * frac), 6, thumbH);
+            return new Rectangle(Width - 12, 4 + (int)Math.Round(travel * frac), 8, thumbH);
         }
 
         private static GraphicsPath RoundRectPath(Rectangle r, float rad)
@@ -1758,6 +1773,8 @@ namespace Inkwell
 
         private void PaintScrollbar()
         {
+            if (!P.ShowScrollbar) return;
+
             try
             {
                 SCROLLINFO info;
@@ -1771,12 +1788,78 @@ namespace Inkwell
                     g.SmoothingMode = SmoothingMode.AntiAlias;
 
                     using (SolidBrush track = new SolidBrush(Color.FromArgb(30, P.Text)))
-                        g.FillRectangle(track, Width - 8, 4, 2, Height - 8);
+                        g.FillRectangle(track, Width - 9, 4, 2, Height - 8);
 
                     Color c = sbDrag ? P.Accent : (sbHover ? P.Muted : Color.FromArgb(150, P.Muted));
-                    using (GraphicsPath path = RoundRectPath(t, 3f))
+                    using (GraphicsPath path = RoundRectPath(t, 4f))
                     using (SolidBrush b = new SolidBrush(c))
                         g.FillPath(b, path);
+                }
+            }
+            catch { }
+        }
+
+        private void PaintLineNumbers()
+        {
+            if (!P.ShowLineNumbers || gutterPx <= 0 || !IsHandleCreated) return;
+
+            try
+            {
+                string text = Text;
+                using (Graphics g = Graphics.FromHwnd(Handle))
+                {
+                    // Clear the gutter so old numbers do not smear while scrolling.
+                    using (SolidBrush bg = new SolidBrush(P.Editor))
+                        g.FillRectangle(bg, 0, 0, gutterPx, ClientSize.Height);
+                    using (Pen sep = new Pen(P.Border))
+                        g.DrawLine(sep, gutterPx - 6, 0, gutterPx - 6, ClientSize.Height);
+
+                    int firstChar = GetCharIndexFromPosition(new Point(gutterPx + 2, 2));
+                    int firstDisplay = GetLineFromCharIndex(firstChar);
+                    int firstIdx = GetFirstCharIndexFromLine(firstDisplay);
+                    if (firstIdx < 0) firstIdx = 0;
+
+                    int logical = 1;
+                    int limit = Math.Min(firstIdx, text.Length);
+                    for (int i = 0; i < limit; i++)
+                        if (text[i] == '\n') logical++;
+
+                    // If the top visible display line is a wrapped continuation,
+                    // the next line start is one past its logical line number.
+                    bool firstIsStart = firstIdx == 0
+                        || (firstIdx > 0 && firstIdx <= text.Length && text[firstIdx - 1] == '\n');
+                    if (!firstIsStart) logical++;
+
+                    int caret = Math.Min(SelectionStart, text.Length);
+                    int caretLogical = 1;
+                    for (int i = 0; i < caret; i++)
+                        if (text[i] == '\n') caretLogical++;
+
+                    Color normal = Color.FromArgb(150, P.Muted);
+
+                    for (int line = firstDisplay, guard = 0; guard < 500; line++, guard++)
+                    {
+                        int idx = GetFirstCharIndexFromLine(line);
+                        if (idx < 0) break;
+
+                        Point p = GetPositionFromCharIndex(idx);
+                        if (p.Y > ClientSize.Height) break;
+
+                        // Wrapped continuation lines share the number of the
+                        // logical line above them.
+                        bool startsLine = idx == 0
+                            || (idx > 0 && idx <= text.Length && text[idx - 1] == '\n');
+                        if (!startsLine) continue;
+
+                        if (p.Y + lineFont.Height < 0) { logical++; continue; }
+
+                        int y = p.Y + Math.Max(0, (Font.Height - lineFont.Height) / 2);
+                        Rectangle r = new Rectangle(2, y, gutterPx - 16, lineFont.Height + 2);
+                        TextRenderer.DrawText(g, logical.ToString(), lineFont, r,
+                            logical == caretLogical ? P.Accent : normal,
+                            TextFormatFlags.Right | TextFormatFlags.Top | TextFormatFlags.NoPadding);
+                        logical++;
+                    }
                 }
             }
             catch { }
@@ -1788,7 +1871,7 @@ namespace Inkwell
             if (!GetScroll(out info)) return;
 
             Rectangle t = ThumbRect(info);
-            if (t.Contains(new Point(Width - 10, y)))
+            if (t.Contains(new Point(Width - 8, y)))
             {
                 sbDragOffset = y - t.Top;
             }
@@ -1850,6 +1933,17 @@ namespace Inkwell
 
         public bool HasExtras { get { return extras.Count > 0; } }
         public IList<Span> ExtraSpans { get { return extras; } }
+        public int GutterWidth { get { return P.ShowLineNumbers ? gutterPx : 0; } }
+
+        public void ApplyGutter()
+        {
+            if (!IsHandleCreated) return;
+
+            int left = P.ShowLineNumbers ? gutterPx : 0;
+            SendMessage(Handle, EM_SETMARGINS, (IntPtr)(EC_LEFTMARGIN | EC_RIGHTMARGIN),
+                (IntPtr)((rightMarginPx << 16) | (left & 0xFFFF)));
+            Invalidate();
+        }
 
         // Number of distinct characters picked, not the number of runs.
         public int ExtraCharCount
@@ -1894,7 +1988,14 @@ namespace Inkwell
 
             // Hide the stock scrollbar; a slim overlay one is painted instead.
             ShowScrollBar(Handle, SB_VERT, false);
-            SendMessage(Handle, EM_SETMARGINS, (IntPtr)EC_RIGHTMARGIN, (IntPtr)(180 << 16));
+
+            using (Graphics g = CreateGraphics())
+            {
+                float dpi = g.DpiX;
+                gutterPx = (int)Math.Round(42 * dpi / 96.0);
+                rightMarginPx = (int)Math.Round(14 * dpi / 96.0);
+            }
+            ApplyGutter();
         }
 
         protected override void OnTextChanged(EventArgs e)
@@ -2041,7 +2142,7 @@ namespace Inkwell
                 if (extras.Count > 0 || hasLive) PaintExtras();
                 // RichEdit restores its stock scrollbar after content changes.
                 ShowScrollBar(Handle, SB_VERT, false);
-                PaintScrollbar();
+                PaintLineNumbers();
                 return;
             }
 
@@ -2049,7 +2150,7 @@ namespace Inkwell
             if (m.Msg == WM_LBUTTONDOWN)
             {
                 Point sp = PointFromLParam(m.LParam);
-                if (ScrollbarZone().Contains(sp))
+                if (P.ShowScrollbar && ScrollbarZone().Contains(sp))
                 {
                     ScrollbarDown(sp.Y);
                     m.Result = IntPtr.Zero;
@@ -2067,7 +2168,7 @@ namespace Inkwell
                     return;
                 }
 
-                bool inZone = ScrollbarZone().Contains(mp);
+                bool inZone = P.ShowScrollbar && ScrollbarZone().Contains(mp);
                 if (inZone != sbHover)
                 {
                     sbHover = inZone;
@@ -2575,6 +2676,7 @@ namespace Inkwell
         private CheckBox chkAutoUpdate;
         private CheckBox chkSmoothScroll;
         private CheckBox chkOpenTop;
+        private CheckBox chkLineNumbers;
         private Label updateStatus;
         private bool updateBusy;
         private PictureBox iconPreview;
@@ -2827,14 +2929,14 @@ namespace Inkwell
 
             editorHost.Dock = DockStyle.Fill;
             editorHost.BackColor = P.Editor;
-            editorHost.Padding = new Padding(34, 24, 24, 18);
+            editorHost.Padding = new Padding(12, 24, 24, 18);
 
             hint.AutoSize = true;
             hint.BackColor = P.Editor;
             hint.ForeColor = P.Muted;
             hint.Font = new Font("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Point);
             hint.Text = "Start typing…";
-            hint.Location = new Point(36, 25);
+            hint.Location = new Point(14, 25);
             hint.Cursor = Cursors.IBeam;
             hint.Click += delegate { if (rtf != null) rtf.Focus(); };
 
@@ -3025,7 +3127,7 @@ namespace Inkwell
             SettingsLabel(icon, "Shown in the title bar and taskbar, and on shortcuts that point at Inkwell.exe. Non-square images can be cropped.",
                 18, 114, 9f, FontStyle.Regular, true);
 
-            SettingsCard behaviour = SettingsSection("Behaviour", 494, 158);
+            SettingsCard behaviour = SettingsSection("Behaviour", 494, 210);
 
             chkOpenTop = SettingsCheck(behaviour, "Open files at the top", 18, 46);
             chkOpenTop.Checked = P.OpenAtTop;
@@ -3047,7 +3149,23 @@ namespace Inkwell
             SettingsLabel(behaviour, "Turn off for the standard Windows wheel behaviour.",
                 18, 126, 9f, FontStyle.Regular, true);
 
-            SettingsCard def = SettingsSection("Default app", 668, 162);
+            chkLineNumbers = SettingsCheck(behaviour, "Show line numbers", 18, 154);
+            chkLineNumbers.Checked = P.ShowLineNumbers;
+            chkLineNumbers.CheckedChanged += delegate
+            {
+                P.ShowLineNumbers = chkLineNumbers.Checked;
+                P.Save(dataDir);
+                foreach (Doc d in docs)
+                {
+                    InkBox ib = d.Box as InkBox;
+                    if (ib != null) ib.ApplyGutter();
+                }
+                UpdateHint();
+            };
+            SettingsLabel(behaviour, "Off reclaims the left margin; on gives every line a number and a divider.",
+                18, 180, 9f, FontStyle.Regular, true);
+
+            SettingsCard def = SettingsSection("Default app", 720, 162);
             SettingsLabel(def, "Adds Inkwell to the “Open with” menu for text files and registers it with Windows Default apps.",
                 18, 46, 9f, FontStyle.Regular, true);
 
@@ -3066,7 +3184,7 @@ namespace Inkwell
             setStatus.Location = new Point(18, 120);
             def.Controls.Add(setStatus);
 
-            SettingsCard updates = SettingsSection("Updates", 846, 178);
+            SettingsCard updates = SettingsSection("Updates", 898, 178);
             SettingsLabel(updates, "Inkwell v" + Updater.CurrentText + "  ·  github.com/" + Updater.Repo,
                 18, 46, 9f, FontStyle.Regular, true);
 
@@ -3514,6 +3632,7 @@ namespace Inkwell
             if (chkAutoUpdate != null) chkAutoUpdate.Checked = P.AutoUpdate;
             if (chkSmoothScroll != null) chkSmoothScroll.Checked = P.SmoothScroll;
             if (chkOpenTop != null) chkOpenTop.Checked = P.OpenAtTop;
+            if (chkLineNumbers != null) chkLineNumbers.Checked = P.ShowLineNumbers;
             if (updateStatus != null) updateStatus.ForeColor = P.Muted;
 
             if (iconPreview != null)
@@ -4491,11 +4610,6 @@ namespace Inkwell
             statusPanel.Dock = DockStyle.Bottom;
             statusPanel.Height = 32;
             statusPanel.BackColor = P.Bg;
-            statusPanel.Paint += delegate(object s, PaintEventArgs e)
-            {
-                using (Pen p = new Pen(P.Border))
-                    e.Graphics.DrawLine(p, 0, 0, statusPanel.Width, 0);
-            };
 
             statusLeft.Dock = DockStyle.Left;
             statusLeft.Width = 320;
@@ -5951,6 +6065,13 @@ namespace Inkwell
         private void UpdateHint()
         {
             hint.Visible = rtf != null && rtf.TextLength == 0;
+
+            if (rtf != null)
+            {
+                InkBox box = rtf as InkBox;
+                int gutter = box == null ? 0 : box.GutterWidth;
+                hint.Location = new Point(rtf.Left + gutter + 2, rtf.Top + 1);
+            }
         }
 
         private void UpdateCounts()

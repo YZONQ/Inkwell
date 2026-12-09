@@ -9,8 +9,9 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
 - **Auto-update** — on launch it checks the public GitHub release, downloads a
   newer build in the background and offers to restart into it. Toggle it in
   *Settings → Updates*; **Check now** is there too. No reinstall needed.
-- **Slim scrollbar** — a quiet overlay thumb replaces the stock Windows
-  scrollbar and stays draggable; the settings page scrolls with the wheel.
+- **Line numbers** — a quiet numbered gutter on the left, separated by a thin
+  divider, with the current line highlighted in the accent colour. Toggle it in
+  *Settings → Behaviour*.
 - **Light and dark themes** — switching to a light background also rescues
   plain white/black text so notes stay readable.
 - **Opens at the top** — files start scrolled to the beginning. Prefer the old
@@ -47,8 +48,9 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
   Windows icon sizes are packed from it.
   Colours use an in-app picker with a saturation/value square, hue strip,
   presets, hex and RGB readout.
-  Under **Behaviour** you can toggle *Open files at the top* and switch smooth
-  mouse-wheel scrolling off for the standard, instant Windows wheel behaviour.
+  Under **Behaviour** you can toggle *Open files at the top*, *Show line
+  numbers*, and switch smooth mouse-wheel scrolling off for the standard,
+  instant Windows wheel behaviour.
   The icon is used in the title bar and taskbar, and is also written into
   `Inkwell.exe` and into any shortcut that points at it (Desktop, Start menu,
   taskbar), so Explorer shows it too.
