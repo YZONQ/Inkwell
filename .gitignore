@@ -1,0 +1,13 @@
+# Build output
+build/stage/
+*.orig
+*.tmp
+
+# Local machine state
+.vs/
+*.user
+*.suo
+
+# Don't ignore the shared release files
+!dist/InkwellSetup.exe
+!dist/Inkwell-portable.zip

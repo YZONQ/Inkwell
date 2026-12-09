@@ -1,0 +1,44 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build app and installer
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File build\build.ps1
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Inkwell-build
+          path: |
+            dist/InkwellSetup.exe
+            dist/Inkwell-portable.zip
+
+      - name: Publish to the "latest" release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Inkwell (latest build)
+          body: |
+            Automatic build of `${{ github.sha }}` from `${{ github.ref_name }}`.
+
+            Download **InkwellSetup.exe** below to install, or the portable zip to run without installing.
+          files: |
+            dist/InkwellSetup.exe
+            dist/Inkwell-portable.zip
+          make_latest: true
+          prerelease: false

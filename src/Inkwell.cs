@@ -1,0 +1,4801 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.IO;
+using System.IO.Pipes;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace Inkwell
+{
+    internal static class P
+    {
+        public static readonly Color DefaultBg = Color.FromArgb(18, 18, 21);
+        public static readonly Color DefaultAccent = Color.FromArgb(139, 123, 255);
+        public static readonly Color DefaultText = Color.FromArgb(216, 216, 226);
+
+        public static Color Bg = DefaultBg;
+        public static Color Bar = Color.FromArgb(23, 23, 27);
+        public static Color Editor = Color.FromArgb(24, 24, 29);
+        public static Color Border = Color.FromArgb(38, 38, 45);
+        public static Color Text = DefaultText;
+        public static Color Muted = Color.FromArgb(122, 122, 138);
+        public static Color Dim = Color.FromArgb(88, 88, 102);
+        public static Color Accent = DefaultAccent;
+        public static Color Hover = Color.FromArgb(41, 41, 51);
+        public static Color CheckBg = Color.FromArgb(52, 46, 82);
+
+        public static Color TabIdle = Color.FromArgb(20, 20, 24);
+        public static Color TabHover = Color.FromArgb(30, 30, 37);
+        public static Color TabActive = Color.FromArgb(32, 32, 39);
+
+        // File name (inside %APPDATA%\Inkwell) of the user's icon, or "".
+        public static string IconFile = "";
+
+        public static readonly string[] IconExtensions =
+            new string[] { ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".gif" };
+
+        public static readonly Color[] Inks = new Color[]
+        {
+            DefaultText,
+            Color.FromArgb(255, 255, 255),
+            Color.FromArgb(160, 160, 175),
+            Color.FromArgb(255, 107, 107),
+            Color.FromArgb(255, 169, 77),
+            Color.FromArgb(255, 212, 59),
+            Color.FromArgb(81, 207, 102),
+            Color.FromArgb(56, 217, 169),
+            Color.FromArgb(34, 184, 207),
+            Color.FromArgb(77, 171, 247),
+            Color.FromArgb(139, 123, 255),
+            Color.FromArgb(177, 151, 252),
+            Color.FromArgb(247, 131, 172)
+        };
+
+        public static readonly string[] InkNames = new string[]
+        {
+            "Default", "White", "Grey", "Red", "Orange", "Yellow", "Green",
+            "Mint", "Cyan", "Blue", "Violet", "Purple", "Pink"
+        };
+
+        // Rebuild the whole dark (or light) palette around three user colours.
+        public static void SetTheme(Color background, Color accent, Color text)
+        {
+            Bg = background;
+            Accent = accent;
+            Text = text;
+
+            int dir = background.GetBrightness() < 0.5f ? 1 : -1;
+            Bar = Shade(background, 6 * dir);
+            Editor = Shade(background, 5 * dir);
+            Border = Shade(background, 20 * dir);
+            Hover = Shade(background, 22 * dir);
+            TabIdle = Shade(background, 2 * dir);
+            TabHover = Shade(background, 12 * dir);
+            TabActive = Shade(background, 15 * dir);
+            Muted = Mix(text, background, 0.52f);
+            Dim = Mix(text, background, 0.35f);
+            CheckBg = Mix(accent, background, 0.30f);
+            Inks[0] = text;
+        }
+
+        public static void ResetTheme()
+        {
+            SetTheme(DefaultBg, DefaultAccent, DefaultText);
+        }
+
+        public static Color Shade(Color c, int delta)
+        {
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, c.R + delta)),
+                Math.Max(0, Math.Min(255, c.G + delta)),
+                Math.Max(0, Math.Min(255, c.B + delta)));
+        }
+
+        // t = how much of a, the rest from b
+        public static Color Mix(Color a, Color b, float t)
+        {
+            if (t < 0f) t = 0f;
+            if (t > 1f) t = 1f;
+            return Color.FromArgb(
+                (int)Math.Round(a.R * t + b.R * (1f - t)),
+                (int)Math.Round(a.G * t + b.G * (1f - t)),
+                (int)Math.Round(a.B * t + b.B * (1f - t)));
+        }
+
+        public static string Hex(Color c)
+        {
+            return c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2");
+        }
+
+        public static bool TryHex(string hex, out Color c)
+        {
+            c = Color.Empty;
+            if (string.IsNullOrEmpty(hex)) return false;
+            hex = hex.Trim().TrimStart('#');
+            if (hex.Length > 6) hex = hex.Substring(hex.Length - 6);
+            int v;
+            if (!int.TryParse(hex, System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out v)) return false;
+            c = Color.FromArgb((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
+            return true;
+        }
+
+        public static void Load(string dir)
+        {
+            ResetTheme();
+            IconFile = "";
+
+            try
+            {
+                string path = Path.Combine(dir, "settings.txt");
+                if (!File.Exists(path)) return;
+
+                Color bg = Bg, accent = Accent, text = Text;
+                foreach (string raw in File.ReadAllLines(path))
+                {
+                    string line = raw.Trim();
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim().ToLowerInvariant();
+                    string val = line.Substring(eq + 1).Trim();
+
+                    Color c;
+                    if (key == "background" && TryHex(val, out c)) bg = c;
+                    else if (key == "accent" && TryHex(val, out c)) accent = c;
+                    else if (key == "text" && TryHex(val, out c)) text = c;
+                    else if (key == "icon") IconFile = val;
+                }
+                SetTheme(bg, accent, text);
+            }
+            catch { }
+        }
+
+        public static void Save(string dir)
+        {
+            try
+            {
+                Directory.CreateDirectory(dir);
+                File.WriteAllLines(Path.Combine(dir, "settings.txt"), new string[]
+                {
+                    "background=" + Hex(Bg),
+                    "accent=" + Hex(Accent),
+                    "text=" + Hex(Text),
+                    "icon=" + IconFile
+                });
+            }
+            catch { }
+        }
+
+        public static string IconPath(string dir)
+        {
+            if (string.IsNullOrEmpty(IconFile)) return null;
+            return Path.Combine(dir, IconFile);
+        }
+
+        public static bool IsIconExtension(string ext)
+        {
+            if (string.IsNullOrEmpty(ext)) return false;
+            ext = ext.ToLowerInvariant();
+            foreach (string e in IconExtensions)
+                if (e == ext) return true;
+            return false;
+        }
+    }
+
+    internal sealed class DarkTable : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return P.Bar; } }
+        public override Color ImageMarginGradientBegin { get { return P.Bar; } }
+        public override Color ImageMarginGradientMiddle { get { return P.Bar; } }
+        public override Color ImageMarginGradientEnd { get { return P.Bar; } }
+        public override Color MenuBorder { get { return P.Border; } }
+        public override Color MenuItemBorder { get { return P.Hover; } }
+        public override Color MenuItemSelected { get { return P.Hover; } }
+        public override Color MenuItemSelectedGradientBegin { get { return P.Hover; } }
+        public override Color MenuItemSelectedGradientEnd { get { return P.Hover; } }
+        public override Color MenuItemPressedGradientBegin { get { return P.Hover; } }
+        public override Color MenuItemPressedGradientEnd { get { return P.Hover; } }
+        public override Color ToolStripGradientBegin { get { return P.Bar; } }
+        public override Color ToolStripGradientMiddle { get { return P.Bar; } }
+        public override Color ToolStripGradientEnd { get { return P.Bar; } }
+        public override Color ToolStripBorder { get { return P.Border; } }
+        public override Color SeparatorDark { get { return P.Border; } }
+        public override Color SeparatorLight { get { return P.Border; } }
+        public override Color ButtonSelectedGradientBegin { get { return P.Hover; } }
+        public override Color ButtonSelectedGradientEnd { get { return P.Hover; } }
+        public override Color ButtonSelectedBorder { get { return P.Hover; } }
+        public override Color ButtonSelectedHighlight { get { return P.Hover; } }
+        public override Color ButtonSelectedHighlightBorder { get { return P.Hover; } }
+        public override Color ButtonPressedGradientBegin { get { return P.Hover; } }
+        public override Color ButtonPressedGradientEnd { get { return P.Hover; } }
+        public override Color ButtonCheckedGradientBegin { get { return P.CheckBg; } }
+        public override Color ButtonCheckedGradientEnd { get { return P.CheckBg; } }
+        public override Color ButtonCheckedHighlight { get { return P.CheckBg; } }
+        public override Color ButtonCheckedHighlightBorder { get { return P.CheckBg; } }
+        public override Color CheckBackground { get { return P.CheckBg; } }
+        public override Color CheckSelectedBackground { get { return P.CheckBg; } }
+        public override Color CheckPressedBackground { get { return P.CheckBg; } }
+        public override Color ToolStripPanelGradientBegin { get { return P.Bar; } }
+        public override Color ToolStripPanelGradientEnd { get { return P.Bar; } }
+    }
+
+    internal sealed class DarkRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkRenderer() : base(new DarkTable()) { }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            Color fore = e.Item.Enabled ? P.Text : P.Dim;
+
+            ToolStripMenuItem mi = e.Item as ToolStripMenuItem;
+            if (mi != null && !string.IsNullOrEmpty(mi.ShortcutKeyDisplayString))
+            {
+                Rectangle tr = e.TextRectangle;
+                TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, tr, fore, e.TextFormat);
+
+                string sc = mi.ShortcutKeyDisplayString;
+                Size size = TextRenderer.MeasureText(e.Graphics, sc, e.TextFont);
+                Rectangle sr = new Rectangle(
+                    e.Item.Bounds.Right - size.Width - 14,
+                    tr.Y, size.Width, tr.Height);
+                TextRenderer.DrawText(e.Graphics, sc, e.TextFont, sr,
+                    e.Item.Enabled ? P.Muted : P.Dim);
+                return;
+            }
+
+            TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, fore, e.TextFormat);
+        }
+
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+        {
+            Rectangle r = e.ArrowRectangle;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            int cx = r.X + r.Width / 2;
+            int cy = r.Y + r.Height / 2;
+            using (Pen p = new Pen(e.Item.Enabled ? P.Muted : P.Dim, 1.6f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                p.LineJoin = LineJoin.Round;
+                e.Graphics.DrawLines(p, new Point[]
+                {
+                    new Point(cx - 2, cy - 4),
+                    new Point(cx + 2, cy),
+                    new Point(cx - 2, cy + 4)
+                });
+            }
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            Rectangle r = e.ImageRectangle;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            int cx = r.X + r.Width / 2;
+            int cy = r.Y + r.Height / 2;
+            using (Pen p = new Pen(P.Accent, 2f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                p.LineJoin = LineJoin.Round;
+                e.Graphics.DrawLines(p, new Point[]
+                {
+                    new Point(cx - 4, cy),
+                    new Point(cx - 1, cy + 3),
+                    new Point(cx + 4, cy - 4)
+                });
+            }
+        }
+
+        protected override void OnRenderOverflowButtonBackground(ToolStripItemRenderEventArgs e)
+        {
+            using (SolidBrush b = new SolidBrush(P.Bar))
+                e.Graphics.FillRectangle(b, new Rectangle(Point.Empty, e.Item.Size));
+
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            int cx = e.Item.Width / 2;
+            int cy = e.Item.Height / 2;
+            using (Pen p = new Pen(P.Muted, 1.6f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                e.Graphics.DrawLines(p, new Point[]
+                {
+                    new Point(cx - 4, cy - 2),
+                    new Point(cx, cy + 2),
+                    new Point(cx + 4, cy - 2)
+                });
+            }
+        }
+    }
+
+    // Hand-drawn alignment icon: three lines, positioned for left/centre/right.
+    internal sealed class AlignGlyphButton : ToolStripButton
+    {
+        public HorizontalAlignment Align = HorizontalAlignment.Left;
+
+        public AlignGlyphButton()
+        {
+            AutoSize = false;
+            Size = new Size(32, 30);
+            Margin = new Padding(2, 0, 2, 0);
+            DisplayStyle = ToolStripItemDisplayStyle.None;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+
+            float cx = Width / 2f;
+            float cy = Height / 2f;
+            float full = 16f;
+            float[] widths = new float[] { 16f, 10f, 13f };
+            Color c = Enabled ? P.Text : P.Dim;
+
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Pen p = new Pen(c, 1.5f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+
+                for (int i = 0; i < 3; i++)
+                {
+                    float w = widths[i];
+                    float x;
+                    if (Align == HorizontalAlignment.Center) x = cx - w / 2f;
+                    else if (Align == HorizontalAlignment.Right) x = cx + full / 2f - w;
+                    else x = cx - full / 2f;
+
+                    float y = cy - 6f + i * 6f;
+                    e.Graphics.DrawLine(p, x, y, x + w, y);
+                }
+            }
+        }
+    }
+
+    internal enum ToolGlyph { Undo, Redo, Bullets, Indent, Outdent, Export }
+
+    // Monochrome line icons, drawn in the current text colour so the whole
+    // toolbar stays consistent when the theme changes.
+    internal sealed class GlyphButton : ToolStripButton
+    {
+        public ToolGlyph Glyph;
+
+        public GlyphButton()
+        {
+            AutoSize = false;
+            Size = new Size(32, 30);
+            Margin = new Padding(2, 0, 2, 0);
+            DisplayStyle = ToolStripItemDisplayStyle.None;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            float cx = Width / 2f;
+            float cy = Height / 2f;
+            Color ink = Enabled ? P.Text : P.Dim;
+
+            using (Pen p = new Pen(ink, 1.5f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                p.LineJoin = LineJoin.Round;
+
+                switch (Glyph)
+                {
+                    case ToolGlyph.Undo:
+                        DrawCurveArrow(g, ink, cx + 6f, cy + 5f, cx + 7f, cy - 3f,
+                            cx + 2f, cy - 7f, cx - 5f, cy - 7f);
+                        break;
+
+                    case ToolGlyph.Redo:
+                        DrawCurveArrow(g, ink, cx - 6f, cy + 5f, cx - 7f, cy - 3f,
+                            cx - 2f, cy - 7f, cx + 5f, cy - 7f);
+                        break;
+
+                    case ToolGlyph.Bullets:
+                        using (SolidBrush dot = new SolidBrush(ink))
+                        {
+                            g.FillEllipse(dot, cx - 8f, cy - 6.2f, 2.4f, 2.4f);
+                            g.FillEllipse(dot, cx - 8f, cy - 1.2f, 2.4f, 2.4f);
+                            g.FillEllipse(dot, cx - 8f, cy + 3.8f, 2.4f, 2.4f);
+                        }
+                        g.DrawLine(p, cx - 2.5f, cy - 5f, cx + 7f, cy - 5f);
+                        g.DrawLine(p, cx - 2.5f, cy, cx + 7f, cy);
+                        g.DrawLine(p, cx - 2.5f, cy + 5f, cx + 7f, cy + 5f);
+                        break;
+
+                    case ToolGlyph.Indent:
+                        g.DrawLine(p, cx - 2f, cy - 6f, cx + 8f, cy - 6f);
+                        g.DrawLine(p, cx - 2f, cy, cx + 8f, cy);
+                        g.DrawLine(p, cx - 2f, cy + 6f, cx + 8f, cy + 6f);
+                        g.DrawLine(p, cx - 9f, cy, cx - 1f, cy);
+                        g.DrawLine(p, cx - 4f, cy - 3f, cx - 1f, cy);
+                        g.DrawLine(p, cx - 4f, cy + 3f, cx - 1f, cy);
+                        break;
+
+                    case ToolGlyph.Outdent:
+                        g.DrawLine(p, cx + 1f, cy - 6f, cx + 9f, cy - 6f);
+                        g.DrawLine(p, cx + 1f, cy, cx + 9f, cy);
+                        g.DrawLine(p, cx + 1f, cy + 6f, cx + 9f, cy + 6f);
+                        g.DrawLine(p, cx - 1f, cy, cx - 9f, cy);
+                        g.DrawLine(p, cx - 6f, cy - 3f, cx - 9f, cy);
+                        g.DrawLine(p, cx - 6f, cy + 3f, cx - 9f, cy);
+                        break;
+
+                    case ToolGlyph.Export:
+                        g.DrawLine(p, cx, cy - 8f, cx, cy + 1f);
+                        g.DrawLine(p, cx - 3f, cy - 2f, cx, cy + 1f);
+                        g.DrawLine(p, cx + 3f, cy - 2f, cx, cy + 1f);
+                        g.DrawLine(p, cx - 6f, cy + 4f, cx - 6f, cy + 7f);
+                        g.DrawLine(p, cx - 6f, cy + 7f, cx + 6f, cy + 7f);
+                        g.DrawLine(p, cx + 6f, cy + 7f, cx + 6f, cy + 4f);
+                        break;
+                }
+            }
+        }
+
+        private static void DrawCurveArrow(Graphics g, Color ink,
+            float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4)
+        {
+            using (GraphicsPath path = new GraphicsPath())
+            {
+                path.AddBezier(x1, y1, x2, y2, x3, y3, x4, y4);
+                using (Pen a = new Pen(ink, 1.5f))
+                {
+                    a.StartCap = LineCap.Round;
+                    a.EndCap = LineCap.Round;
+                    using (AdjustableArrowCap cap = new AdjustableArrowCap(3f, 3f, true))
+                    {
+                        a.CustomEndCap = cap;
+                        g.DrawPath(a, path);
+                    }
+                }
+            }
+        }
+    }
+
+    internal sealed class TabBar : Control
+    {
+        public readonly List<string> Titles = new List<string>();
+        public int Selected = -1;
+        public bool SettingsActive;
+
+        public event EventHandler SelectionChanged;
+        public event EventHandler<int> CloseRequested;
+        public event EventHandler NewRequested;
+
+        private int hoverTab = -1;
+        private int hoverClose = -1;
+        private bool hoverNew;
+        private bool hoverSettings;
+
+        private const float Pad = 10f;
+        private const float Gap = 2f;
+        private const float MinTab = 112f;
+        private const float MaxTab = 236f;
+        private const float CloseSize = 18f;
+        private const float NewSize = 26f;
+        private const float SettingsW = 126f;
+
+        private struct TabLayout
+        {
+            public List<RectangleF> Tabs;
+            public List<RectangleF> Closes;
+            public RectangleF NewButton;
+            public RectangleF SettingsTab;
+        }
+
+        public TabBar()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = P.Bar;
+            Height = 42;
+            Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            DoubleBuffered = true;
+        }
+
+        private static GraphicsPath TopRounded(RectangleF r, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            rad = Math.Max(1f, Math.Min(rad, Math.Min(r.Width / 2f, r.Height)));
+            p.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
+            p.AddArc(r.Right - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
+            p.AddLine(r.Right, r.Bottom, r.X, r.Bottom);
+            p.CloseFigure();
+            return p;
+        }
+
+        private TabLayout Compute(float dpi)
+        {
+            TabLayout l = new TabLayout();
+            l.Tabs = new List<RectangleF>();
+            l.Closes = new List<RectangleF>();
+
+            float pad = Pad * dpi;
+            float gap = Gap * dpi;
+            float minW = MinTab * dpi;
+            float maxW = MaxTab * dpi;
+            float top = 7f * dpi;
+            float h = Height - top;
+
+            List<float> widths = new List<float>();
+            float total = 0f;
+            using (Graphics g = CreateGraphics())
+            {
+                for (int i = 0; i < Titles.Count; i++)
+                {
+                    Size sz = TextRenderer.MeasureText(g, Titles[i], Font,
+                        new Size(2000, 100), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                    float w = sz.Width + (12f + CloseSize + 14f) * dpi;
+                    w = Math.Max(minW, Math.Min(maxW, w));
+                    widths.Add(w);
+                    total += w + gap;
+                }
+            }
+
+            float avail = Width - pad * 2f - (NewSize + 12f) * dpi - (SettingsW + Gap) * dpi;
+            if (total > avail && total > 0f)
+            {
+                float k = Math.Max(0.42f, avail / total);
+                for (int i = 0; i < widths.Count; i++) widths[i] *= k;
+                total *= k;
+            }
+
+            float x = pad;
+            for (int i = 0; i < widths.Count; i++)
+            {
+                RectangleF r = new RectangleF(x, top, widths[i], h);
+                l.Tabs.Add(r);
+                float cs = CloseSize * dpi;
+                l.Closes.Add(new RectangleF(r.Right - cs - 7f * dpi,
+                    r.Y + (r.Height - cs) / 2f, cs, cs));
+                x += widths[i] + gap;
+            }
+
+            l.SettingsTab = new RectangleF(x, top, SettingsW * dpi, h);
+            x += SettingsW * dpi + gap;
+
+            float nb = NewSize * dpi;
+            float nx = x + 2f * dpi;
+            if (nx + nb > Width - 6f * dpi) nx = Width - nb - 6f * dpi;
+            l.NewButton = new RectangleF(nx, (Height - nb) / 2f, nb, nb);
+            return l;
+        }
+
+        private static void DrawX(Graphics g, RectangleF r, Color c, float dpi)
+        {
+            float m = r.Width * 0.32f;
+            using (Pen p = new Pen(c, 1.4f * dpi))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                g.DrawLine(p, r.X + m, r.Y + m, r.Right - m, r.Bottom - m);
+                g.DrawLine(p, r.Right - m, r.Y + m, r.X + m, r.Bottom - m);
+            }
+        }
+
+        private static void DrawGear(Graphics g, RectangleF r, Color c, float dpi)
+        {
+            float cx = r.X + r.Width / 2f;
+            float cy = r.Y + r.Height / 2f;
+            using (Pen p = new Pen(c, 1.5f * dpi))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                for (int i = 0; i < 8; i++)
+                {
+                    double a = Math.PI * i / 4.0;
+                    float x1 = cx + (float)(Math.Cos(a) * 3.1f * dpi);
+                    float y1 = cy + (float)(Math.Sin(a) * 3.1f * dpi);
+                    float x2 = cx + (float)(Math.Cos(a) * 5.0f * dpi);
+                    float y2 = cy + (float)(Math.Sin(a) * 5.0f * dpi);
+                    g.DrawLine(p, x1, y1, x2, y2);
+                }
+                g.DrawEllipse(p, cx - 3.0f * dpi, cy - 3.0f * dpi, 6.0f * dpi, 6.0f * dpi);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float dpi = g.DpiX / 96f;
+
+            using (SolidBrush bg = new SolidBrush(P.Bar)) g.FillRectangle(bg, ClientRectangle);
+
+            TabLayout l = Compute(dpi);
+
+            for (int i = 0; i < l.Tabs.Count; i++)
+            {
+                RectangleF r = l.Tabs[i];
+                bool sel = i == Selected && !SettingsActive;
+                bool hov = i == hoverTab;
+                Color fill = sel ? P.TabActive : (hov ? P.TabHover : P.TabIdle);
+
+                using (GraphicsPath path = TopRounded(r, 7f * dpi))
+                using (SolidBrush b = new SolidBrush(fill))
+                    g.FillPath(b, path);
+
+                if (sel)
+                {
+                    using (Pen p = new Pen(P.Accent, 2f * dpi))
+                        g.DrawLine(p, r.X + 9f * dpi, r.Y + 1f * dpi, r.Right - 9f * dpi, r.Y + 1f * dpi);
+                }
+
+                Rectangle textRect = new Rectangle(
+                    (int)(r.X + 12f * dpi),
+                    (int)r.Y,
+                    (int)Math.Max(8f, r.Width - (12f + CloseSize + 6f) * dpi),
+                    (int)r.Height);
+
+                TextRenderer.DrawText(g, Titles[i], Font, textRect,
+                    sel ? P.Text : (hov ? Color.FromArgb(176, 176, 192) : P.Muted),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.NoPadding);
+
+                if (sel || hov)
+                {
+                    RectangleF cr = l.Closes[i];
+                    if (i == hoverClose)
+                    {
+                        using (SolidBrush b = new SolidBrush(Color.FromArgb(46, 255, 255, 255)))
+                            g.FillEllipse(b, cr);
+                    }
+                    DrawX(g, cr, i == hoverClose ? P.Text : (sel ? Color.FromArgb(150, 150, 166) : P.Dim), dpi);
+                }
+            }
+
+            // settings tab
+            {
+                RectangleF sr = l.SettingsTab;
+                bool sel = SettingsActive;
+                bool hov = hoverSettings;
+                Color fill = sel ? P.TabActive : (hov ? P.TabHover : P.TabIdle);
+
+                using (GraphicsPath path = TopRounded(sr, 7f * dpi))
+                using (SolidBrush b = new SolidBrush(fill))
+                    g.FillPath(b, path);
+
+                if (sel)
+                {
+                    using (Pen p = new Pen(P.Accent, 2f * dpi))
+                        g.DrawLine(p, sr.X + 9f * dpi, sr.Y + 1f * dpi, sr.Right - 9f * dpi, sr.Y + 1f * dpi);
+                }
+
+                RectangleF gr = new RectangleF(sr.X + 10f * dpi, sr.Y + (sr.Height - 14f * dpi) / 2f,
+                    14f * dpi, 14f * dpi);
+                DrawGear(g, gr, sel ? P.Accent : (hov ? P.Text : P.Muted), dpi);
+
+                Rectangle textRect = new Rectangle(
+                    (int)(sr.X + 30f * dpi),
+                    (int)sr.Y,
+                    (int)Math.Max(8f, sr.Width - 38f * dpi),
+                    (int)sr.Height);
+
+                TextRenderer.DrawText(g, "Settings", Font, textRect,
+                    sel ? P.Text : (hov ? Color.FromArgb(176, 176, 192) : P.Muted),
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
+                    TextFormatFlags.NoPadding);
+            }
+
+            // new tab button
+            using (SolidBrush b = new SolidBrush(hoverNew ? P.Hover : P.Bar))
+                g.FillEllipse(b, l.NewButton);
+            using (Pen p = new Pen(hoverNew ? P.Text : P.Muted, 1.6f * dpi))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                float cx = l.NewButton.X + l.NewButton.Width / 2f;
+                float cy = l.NewButton.Y + l.NewButton.Height / 2f;
+                float s = 5f * dpi;
+                g.DrawLine(p, cx - s, cy, cx + s, cy);
+                g.DrawLine(p, cx, cy - s, cx, cy + s);
+            }
+
+            // bottom border, interrupted under the selected tab
+            using (Pen p = new Pen(P.Border))
+            {
+                if (SettingsActive)
+                {
+                    RectangleF sr = l.SettingsTab;
+                    g.DrawLine(p, 0, Height - 1, sr.X, Height - 1);
+                    g.DrawLine(p, sr.Right, Height - 1, Width, Height - 1);
+                }
+                else if (Selected >= 0 && Selected < l.Tabs.Count)
+                {
+                    RectangleF sel = l.Tabs[Selected];
+                    g.DrawLine(p, 0, Height - 1, sel.X, Height - 1);
+                    g.DrawLine(p, sel.Right, Height - 1, Width, Height - 1);
+                }
+                else
+                {
+                    g.DrawLine(p, 0, Height - 1, Width, Height - 1);
+                }
+            }
+        }
+
+        private float Dpi()
+        {
+            using (Graphics g = CreateGraphics()) return g.DpiX / 96f;
+        }
+
+        private int HitTab(Point p, TabLayout l)
+        {
+            for (int i = 0; i < l.Tabs.Count; i++)
+                if (l.Tabs[i].Contains(p)) return i;
+            if (l.SettingsTab.Contains(p)) return Titles.Count;
+            return -1;
+        }
+
+        private int HitClose(Point p, TabLayout l)
+        {
+            for (int i = 0; i < l.Closes.Count; i++)
+                if (l.Closes[i].Contains(p)) return i;
+            return -1;
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            TabLayout l = Compute(Dpi());
+
+            if (e.Button == MouseButtons.Middle)
+            {
+                int mt = HitTab(e.Location, l);
+                if (mt >= 0 && mt < Titles.Count && CloseRequested != null) CloseRequested(this, mt);
+                return;
+            }
+            if (e.Button != MouseButtons.Left) return;
+
+            if (l.NewButton.Contains(e.Location))
+            {
+                if (NewRequested != null) NewRequested(this, EventArgs.Empty);
+                return;
+            }
+
+            int ci = HitClose(e.Location, l);
+            if (ci >= 0 && (ci == Selected || ci == hoverTab))
+            {
+                if (CloseRequested != null) CloseRequested(this, ci);
+                return;
+            }
+
+            int t = HitTab(e.Location, l);
+            if (t == Titles.Count)
+            {
+                if (!SettingsActive)
+                {
+                    SettingsActive = true;
+                    Invalidate();
+                    if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+                }
+                return;
+            }
+            if (t >= 0 && (t != Selected || SettingsActive))
+            {
+                SettingsActive = false;
+                Selected = t;
+                Invalidate();
+                if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            TabLayout l = Compute(Dpi());
+
+            int t = HitTab(e.Location, l);
+            int c = HitClose(e.Location, l);
+            if (c >= 0 && !(c == Selected || c == t)) c = -1;
+            bool n = l.NewButton.Contains(e.Location);
+            bool s = l.SettingsTab.Contains(e.Location);
+
+            if (t != hoverTab || c != hoverClose || n != hoverNew || s != hoverSettings)
+            {
+                hoverTab = t;
+                hoverClose = c;
+                hoverNew = n;
+                hoverSettings = s;
+                Cursor = (c >= 0 || n || s) ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (hoverTab != -1 || hoverClose != -1 || hoverNew || hoverSettings)
+            {
+                hoverTab = -1;
+                hoverClose = -1;
+                hoverNew = false;
+                hoverSettings = false;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDoubleClick(MouseEventArgs e)
+        {
+            base.OnMouseDoubleClick(e);
+            TabLayout l = Compute(Dpi());
+            if (HitTab(e.Location, l) < 0 && !l.NewButton.Contains(e.Location))
+            {
+                if (NewRequested != null) NewRequested(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    // RichEdit quirks this box fixes:
+    //  * its native control starts with automatic word selection on, so a drag
+    //    that crossed a word edge grabbed the whole word;
+    //  * its double-click word breaks treat '#' as a separator, so "#710" came
+    //    back as "710 " (or the space before it).
+    // It also adds a "pick" list: Ctrl+click several characters, keep them
+    // highlighted, and apply formatting to all of them at once.
+    internal sealed class InkBox : RichTextBox
+    {
+        public struct Span
+        {
+            public int Start;
+            public int Length;
+
+            public Span(int start, int length)
+            {
+                Start = start;
+                Length = length;
+            }
+        }
+
+        private const int WM_PAINT = 0x000F;
+        private const int WM_MOUSEMOVE = 0x0200;
+        private const int WM_LBUTTONDOWN = 0x0201;
+        private const int WM_LBUTTONUP = 0x0202;
+        private const int WM_LBUTTONDBLCLK = 0x0203;
+        private const int WM_CAPTURECHANGED = 0x0215;
+        private const int MK_LBUTTON = 0x0001;
+        private const int MK_CONTROL = 0x0008;
+
+        private const int EM_SETOPTIONS = 0x044D;
+        private const int ECOOP_AND = 0x0003;
+        private const int ECO_AUTOWORDSELECTION = 0x0001;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetCapture(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool ReleaseCapture();
+
+        private readonly List<Span> extras = new List<Span>();
+
+        public event EventHandler ExtrasChanged;
+
+        private bool ctrlDrag;
+        private bool ctrlMoved;
+        private int ctrlAnchor;
+        private Point ctrlDownPoint;
+
+        private bool hasLive;
+        private int liveStart;
+        private int liveLen;
+
+        private bool dblPending;
+        private int dblAnchor;
+
+        public bool HasExtras { get { return extras.Count > 0; } }
+        public IList<Span> ExtraSpans { get { return extras; } }
+
+        // Number of distinct characters picked, not the number of runs.
+        public int ExtraCharCount
+        {
+            get
+            {
+                if (extras.Count == 0) return 0;
+                List<Span> sorted = new List<Span>(extras);
+                sorted.Sort(delegate(Span a, Span b) { return a.Start.CompareTo(b.Start); });
+
+                int total = 0;
+                int start = sorted[0].Start;
+                int end = sorted[0].Start + sorted[0].Length;
+                for (int i = 1; i < sorted.Count; i++)
+                {
+                    int s = sorted[i].Start;
+                    int e = s + sorted[i].Length;
+                    if (s <= end)
+                    {
+                        if (e > end) end = e;
+                    }
+                    else
+                    {
+                        total += end - start;
+                        start = s;
+                        end = e;
+                    }
+                }
+                total += end - start;
+                return total;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+
+            // Turn off the native auto-word-selection so dragging always selects
+            // exactly the characters the pointer moves over.
+            SendMessage(Handle, EM_SETOPTIONS, (IntPtr)ECOOP_AND,
+                (IntPtr)(~ECO_AUTOWORDSELECTION));
+        }
+
+        public void ClearExtras()
+        {
+            if (extras.Count == 0) return;
+            extras.Clear();
+            Invalidate();
+            RaiseExtras();
+        }
+
+        public void ToggleExtra(int index)
+        {
+            if (TextLength == 0) return;
+            if (index < 0) index = 0;
+            if (index >= TextLength) index = TextLength - 1;
+
+            for (int i = 0; i < extras.Count; i++)
+            {
+                Span s = extras[i];
+                int end = s.Start + s.Length;
+                if (index >= s.Start && index < end)
+                {
+                    // Unpick exactly this character, keeping the rest of the run.
+                    extras.RemoveAt(i);
+                    int leftLen = index - s.Start;
+                    int rightStart = index + 1;
+                    int rightLen = end - rightStart;
+                    if (leftLen > 0) extras.Add(new Span(s.Start, leftLen));
+                    if (rightLen > 0) extras.Add(new Span(rightStart, rightLen));
+                    Normalize();
+                    Invalidate();
+                    RaiseExtras();
+                    return;
+                }
+            }
+
+            AddSpan(index, 1);
+        }
+
+        public void AddSpan(int start, int length)
+        {
+            if (length <= 0 || TextLength == 0) return;
+            if (start < 0) start = 0;
+            if (start >= TextLength) start = TextLength - 1;
+            if (start + length > TextLength) length = TextLength - start;
+            if (length <= 0) return;
+
+            extras.Add(new Span(start, length));
+            Normalize();
+            Invalidate();
+            RaiseExtras();
+        }
+
+        private void Normalize()
+        {
+            if (extras.Count < 2) return;
+            extras.Sort(delegate(Span a, Span b) { return a.Start.CompareTo(b.Start); });
+
+            List<Span> merged = new List<Span>();
+            Span cur = extras[0];
+            for (int i = 1; i < extras.Count; i++)
+            {
+                Span next = extras[i];
+                if (next.Start <= cur.Start + cur.Length)
+                {
+                    int end = Math.Max(cur.Start + cur.Length, next.Start + next.Length);
+                    cur = new Span(cur.Start, end - cur.Start);
+                }
+                else
+                {
+                    merged.Add(cur);
+                    cur = next;
+                }
+            }
+            merged.Add(cur);
+
+            extras.Clear();
+            extras.AddRange(merged);
+        }
+
+        private void RaiseExtras()
+        {
+            if (ExtrasChanged != null) ExtrasChanged(this, EventArgs.Empty);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_PAINT)
+            {
+                base.WndProc(ref m);
+                if (extras.Count > 0 || hasLive) PaintExtras();
+                return;
+            }
+
+            // WParam is only a small key-state bitmask for the mouse messages we
+            // care about; for other messages it can be a pointer or handle that
+            // does not fit in 32 bits, so read it lazily.
+            long keys = m.WParam.ToInt64();
+
+            if (m.Msg == WM_LBUTTONDOWN)
+            {
+                if ((keys & MK_CONTROL) != 0)
+                {
+                    // Ctrl+click picks one character; Ctrl+drag picks a whole run.
+                    if (!Focused) Focus();
+                    Point p = PointFromLParam(m.LParam);
+                    int idx = GetCharIndexFromPosition(p);
+                    idx = Math.Max(0, Math.Min(idx, Math.Max(0, TextLength - 1)));
+
+                    ctrlDrag = true;
+                    ctrlMoved = false;
+                    ctrlAnchor = idx;
+                    ctrlDownPoint = p;
+                    hasLive = false;
+                    liveLen = 0;
+                    SetCapture(Handle);
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+
+                ClearExtras();
+            }
+
+            if (m.Msg == WM_MOUSEMOVE && ctrlDrag)
+            {
+                Point p = PointFromLParam(m.LParam);
+                if (!ctrlMoved &&
+                    Math.Abs(p.X - ctrlDownPoint.X) + Math.Abs(p.Y - ctrlDownPoint.Y) >= 3)
+                    ctrlMoved = true;
+
+                if (ctrlMoved)
+                {
+                    int cur = GetCharIndexFromPosition(p);
+                    cur = Math.Max(0, Math.Min(cur, Math.Max(0, TextLength - 1)));
+                    int a = Math.Min(ctrlAnchor, cur);
+                    int b = Math.Max(ctrlAnchor, cur) + 1;
+                    if (b > TextLength) b = TextLength;
+                    hasLive = b > a;
+                    liveStart = a;
+                    liveLen = b - a;
+                    Invalidate();
+                }
+
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_LBUTTONUP && ctrlDrag)
+            {
+                ctrlDrag = false;
+                ReleaseCapture();
+
+                if (!ctrlMoved) ToggleExtra(ctrlAnchor);
+                else if (hasLive && liveLen > 0) AddSpan(liveStart, liveLen);
+
+                hasLive = false;
+                liveLen = 0;
+                Invalidate();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_CAPTURECHANGED && ctrlDrag)
+            {
+                ctrlDrag = false;
+                hasLive = false;
+                liveLen = 0;
+                Invalidate();
+            }
+
+            if (m.Msg == WM_LBUTTONDBLCLK)
+            {
+                if ((keys & MK_CONTROL) != 0)
+                {
+                    // The Ctrl+click was already toggled on the first press;
+                    // swallow the second one so a quick double press does not
+                    // immediately undo it.
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+
+                int idx = GetCharIndexFromPosition(PointFromLParam(m.LParam));
+                SelectToken(idx);
+                dblAnchor = Math.Max(0, Math.Min(idx, TextLength));
+                dblPending = true;
+                SetCapture(Handle);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_MOUSEMOVE && dblPending && (keys & MK_LBUTTON) != 0)
+            {
+                int cur = GetCharIndexFromPosition(PointFromLParam(m.LParam));
+                cur = Math.Max(0, Math.Min(cur, TextLength));
+                int a = Math.Min(dblAnchor, cur);
+                int b = Math.Max(dblAnchor, cur);
+                Select(a, b - a);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_LBUTTONUP && dblPending)
+            {
+                dblPending = false;
+                ReleaseCapture();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            base.WndProc(ref m);
+        }
+
+        // Select the whole run of non-space characters around the click, so a
+        // double-click anywhere inside "#710" (even between the 7 and the 1)
+        // takes "#710" rather than the neighbouring word or space.
+        private void SelectToken(int index)
+        {
+            string text = Text;
+            if (text.Length == 0) return;
+
+            int probe = index;
+            if (probe >= text.Length) probe = text.Length - 1;
+            while (probe > 0 && char.IsWhiteSpace(text[probe])) probe--;
+            if (char.IsWhiteSpace(text[probe])) return;
+
+            int start = probe;
+            while (start > 0 && !char.IsWhiteSpace(text[start - 1])) start--;
+
+            int end = probe + 1;
+            while (end < text.Length && !char.IsWhiteSpace(text[end])) end++;
+
+            Select(start, end - start);
+        }
+
+        private void PaintExtras()
+        {
+            try
+            {
+                string text = Text;
+                using (Graphics g = Graphics.FromHwnd(Handle))
+                {
+                    if (extras.Count > 0)
+                    {
+                        using (SolidBrush fill = new SolidBrush(Color.FromArgb(74, P.Accent)))
+                        using (Pen edge = new Pen(Color.FromArgb(150, P.Accent)))
+                        {
+                            foreach (Span s in extras)
+                                PaintSpan(g, fill, edge, text, s.Start, s.Length);
+                        }
+                    }
+
+                    if (hasLive && liveLen > 0)
+                    {
+                        using (SolidBrush fill = new SolidBrush(Color.FromArgb(96, P.Accent)))
+                        using (Pen edge = new Pen(Color.FromArgb(190, P.Accent)))
+                        {
+                            PaintSpan(g, fill, edge, text, liveStart, liveLen);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void PaintSpan(Graphics g, SolidBrush fill, Pen edge, string text, int start, int length)
+        {
+            Rectangle client = ClientRectangle;
+            int end = Math.Min(start + length, text.Length);
+            for (int i = start; i < end; i++)
+            {
+                if (i < 0 || i >= text.Length) continue;
+                if (text[i] == '\n' || text[i] == '\r') continue;
+
+                Rectangle r = CharRect(i);
+                r.Intersect(client);
+                if (r.Width <= 0 || r.Height <= 0) continue;
+
+                g.FillRectangle(fill, r);
+                g.DrawRectangle(edge, r.X, r.Y, r.Width - 1, r.Height - 1);
+            }
+        }
+
+        private Rectangle CharRect(int index)
+        {
+            Point a = GetPositionFromCharIndex(index);
+            if (a.X < 0 || a.Y < 0) return Rectangle.Empty;
+
+            int w;
+            if (index < TextLength)
+            {
+                Point b = GetPositionFromCharIndex(index + 1);
+                if (b.Y == a.Y && b.X > a.X) w = b.X - a.X;
+                else w = ClientSize.Width - a.X;
+            }
+            else
+            {
+                w = ClientSize.Width - a.X;
+            }
+
+            if (w <= 0) w = 6;
+            return new Rectangle(a.X, a.Y, w, Font.Height);
+        }
+
+        private static Point PointFromLParam(IntPtr l)
+        {
+            // Mouse coordinates live in the low 32 bits. On 64-bit Windows the
+            // pointer is wider, so narrow it without throwing on overflow.
+            int v = unchecked((int)l.ToInt64());
+            return new Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF));
+        }
+    }
+
+    internal sealed class Doc
+    {
+        public string Id;
+        public string FilePath;
+        public RichTextBox Box;
+        public bool Dirty;
+        public string Title = "Untitled";
+    }
+
+    internal sealed class EditorForm : Form
+    {
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string sub, string list);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr BeginUpdateResource(string fileName, bool deleteExisting);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool UpdateResource(IntPtr update, IntPtr type, IntPtr name, ushort language, byte[] data, uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool EndUpdateResource(IntPtr update, bool discard);
+
+        private const int WM_SETREDRAW = 0x000B;
+        private const int SHCNE_ASSOCCHANGED = 0x08000000;
+        private const int RT_ICON = 3;
+        private const int RT_GROUP_ICON = 14;
+        private const int MAIN_ICON_GROUP = 32512;
+
+        private struct IcoEntry
+        {
+            public int Width;
+            public int Height;
+            public int Planes;
+            public int BitCount;
+            public byte[] Data;
+        }
+
+        private readonly List<Doc> docs = new List<Doc>();
+        private Doc active;
+
+        private readonly Panel editorHost = new Panel();
+        private readonly Label hint = new Label();
+        private readonly ToolStrip bar = new ToolStrip();
+        private readonly TabBar tabs = new TabBar();
+        private readonly Panel statusPanel = new Panel();
+        private readonly Label statusLeft = new Label();
+        private readonly Label statusRight = new Label();
+        private readonly System.Windows.Forms.Timer saveTimer = new System.Windows.Forms.Timer();
+
+        private readonly ToolStripButton bBold = new ToolStripButton();
+        private readonly ToolStripButton bItalic = new ToolStripButton();
+        private readonly ToolStripButton bUnderline = new ToolStripButton();
+        private readonly ToolStripButton bStrike = new ToolStripButton();
+        private readonly ToolStripDropDownButton bColor = new ToolStripDropDownButton();
+        private readonly ToolStripDropDownButton bHighlight = new ToolStripDropDownButton();
+        private readonly ToolStripDropDownButton bSize = new ToolStripDropDownButton();
+        private readonly ToolStripButton bAlignL = new AlignGlyphButton();
+        private readonly ToolStripButton bAlignC = new AlignGlyphButton();
+        private readonly ToolStripButton bAlignR = new AlignGlyphButton();
+        private readonly GlyphButton bBullet = new GlyphButton();
+        private readonly GlyphButton bIndent = new GlyphButton();
+        private readonly GlyphButton bOutdent = new GlyphButton();
+        private readonly GlyphButton bUndo = new GlyphButton();
+        private readonly GlyphButton bRedo = new GlyphButton();
+        private readonly GlyphButton bExport = new GlyphButton();
+        private readonly ToolStripButton bCut = new ToolStripButton();
+        private readonly ToolStripButton bCopy = new ToolStripButton();
+        private readonly ToolStripButton bPaste = new ToolStripButton();
+
+        private ContextMenuStrip menu;
+        private ContextMenuStrip colorDrop;
+        private ContextMenuStrip highlightDrop;
+        private ContextMenuStrip sizeDrop;
+
+        private readonly string dataDir;
+        private readonly string docsDir;
+        private readonly string sessionPath;
+        private readonly string boundsPath;
+        private readonly string settingsPath;
+
+        private readonly Panel settingsPanel = new Panel();
+        private readonly Label setStatus = new Label();
+        private Button bAccent;
+        private Button bBg;
+        private Button bText;
+        private Button bResetTheme;
+        private Button bPickIcon;
+        private Button bResetIcon;
+        private Button bDefaultApp;
+        private Button bOpenWith;
+        private PictureBox iconPreview;
+
+        private static bool hasLight = false;
+        private bool loading = true;
+        private bool updatingState = false;
+        private Color appliedText;
+        private string pendingOpen;
+        private bool openListenerStarted;
+
+        // The editor of the currently selected tab.
+        private RichTextBox rtf
+        {
+            get { return active == null ? null : active.Box; }
+        }
+
+        public EditorForm()
+        {
+            dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Inkwell");
+            docsDir = Path.Combine(dataDir, "docs");
+            sessionPath = Path.Combine(dataDir, "session.txt");
+            boundsPath = Path.Combine(dataDir, "window.txt");
+            settingsPath = Path.Combine(dataDir, "settings.txt");
+            try { Directory.CreateDirectory(docsDir); } catch { }
+
+            P.Load(dataDir);
+            appliedText = P.Text;
+
+            DetectFonts();
+            BuildWindow();
+            BuildToolbar();
+            BuildStatus();
+            BuildMenus();
+            BuildTabs();
+            BuildSettings();
+            ApplyIcon();
+            CleanupIconSwap();
+            EnsureExeIcon();
+
+            LoadBounds();
+            LoadSession();
+
+            loading = false;
+            UpdateCounts();
+            UpdateHint();
+            UpdateToolbarState();
+
+            saveTimer.Interval = 900;
+            saveTimer.Tick += delegate
+            {
+                saveTimer.Stop();
+                SaveAll(false);
+            };
+
+            EnableFileDrop(this);
+        }
+
+        // ---------- drag & drop ----------
+
+        private static readonly string[] DropTextExtensions = new string[]
+        {
+            ".txt", ".md", ".markdown", ".log", ".ini", ".csv",
+            ".json", ".xml", ".html", ".htm", ".css", ".js", ".ts",
+            ".cs", ".py", ".yaml", ".yml", ".rtf", ".inkwell"
+        };
+
+        private static bool IsDroppableText(string ext)
+        {
+            if (string.IsNullOrEmpty(ext)) return false;
+            ext = ext.ToLowerInvariant();
+            foreach (string e in DropTextExtensions)
+                if (e == ext) return true;
+            return false;
+        }
+
+        private void EnableFileDrop(Control c)
+        {
+            c.AllowDrop = true;
+            c.DragEnter += FileDragEnter;
+            c.DragOver += FileDragEnter;
+            c.DragDrop += FileDragDrop;
+            foreach (Control child in c.Controls) EnableFileDrop(child);
+        }
+
+        private static void FileDragEnter(object sender, DragEventArgs e)
+        {
+            e.Effect = e.Data.GetDataPresent(DataFormats.FileDrop)
+                ? DragDropEffects.Copy
+                : DragDropEffects.None;
+        }
+
+        private void FileDragDrop(object sender, DragEventArgs e)
+        {
+            string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (files == null || files.Length == 0) return;
+
+            int opened = 0;
+            foreach (string path in files)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+                    if (!IsDroppableText(Path.GetExtension(path))) continue;
+                    OpenExternal(path);
+                    opened++;
+                }
+                catch (Exception ex)
+                {
+                    statusLeft.Text = "Could not open " + Path.GetFileName(path) + ": " + ex.Message;
+                    statusLeft.ForeColor = Color.FromArgb(255, 120, 120);
+                }
+            }
+
+            ShowSelf();
+            if (active != null) active.Box.Focus();
+        }
+
+        private static void DetectFonts()
+        {
+            try
+            {
+                using (InstalledFontCollection fonts = new InstalledFontCollection())
+                {
+                    foreach (FontFamily f in fonts.Families)
+                    {
+                        if (string.Equals(f.Name, "Segoe UI Light", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasLight = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            catch { hasLight = false; }
+        }
+
+        private void BuildWindow()
+        {
+            Text = "Inkwell";
+            BackColor = P.Bg;
+            ForeColor = P.Text;
+            Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            ClientSize = new Size(1000, 690);
+            MinimumSize = new Size(560, 420);
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96f, 96f);
+            DoubleBuffered = true;
+            KeyPreview = true;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            editorHost.Dock = DockStyle.Fill;
+            editorHost.BackColor = P.Editor;
+            editorHost.Padding = new Padding(28, 20, 12, 12);
+
+            hint.AutoSize = true;
+            hint.BackColor = P.Editor;
+            hint.ForeColor = P.Dim;
+            hint.Font = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Point);
+            hint.Text = "Start typing…";
+            hint.Location = new Point(29, 22);
+            hint.Cursor = Cursors.IBeam;
+            hint.Click += delegate { if (rtf != null) rtf.Focus(); };
+
+            editorHost.Controls.Add(hint);
+
+            Controls.Add(editorHost);
+            Controls.Add(bar);
+            Controls.Add(statusPanel);
+
+            FormClosing += delegate { SaveAll(false); SaveBounds(); };
+            Deactivate += delegate { SaveAll(false); };
+            Shown += delegate
+            {
+                if (rtf != null) rtf.Focus();
+                StartOpenListener();
+                if (pendingOpen != null)
+                {
+                    string p = pendingOpen;
+                    pendingOpen = null;
+                    OpenExternal(p);
+                }
+            };
+            KeyDown += FormKeyDown;
+        }
+
+        private void BuildTabs()
+        {
+            tabs.Dock = DockStyle.Top;
+            tabs.SelectionChanged += delegate { ShowSelectedTab(); };
+            tabs.CloseRequested += delegate(object s, int index) { CloseDoc(index); };
+            tabs.NewRequested += delegate { NewDoc(); };
+            Controls.Add(tabs);
+        }
+
+        private void ShowSelectedTab()
+        {
+            if (tabs.SettingsActive)
+            {
+                ShowSettings();
+                return;
+            }
+            if (tabs.Selected >= 0 && tabs.Selected < docs.Count) Activate(docs[tabs.Selected]);
+        }
+
+        private void ShowSettings()
+        {
+            if (active != null) active.Box.Visible = false;
+            hint.Visible = false;
+
+            settingsPanel.Visible = true;
+            settingsPanel.BringToFront();
+
+            Text = "Inkwell — Settings";
+            statusLeft.Text = "Settings";
+            statusLeft.ForeColor = P.Muted;
+            statusRight.Text = "";
+
+            UpdateSettingsControls();
+        }
+
+        private Label SettingsLabel(string text, int x, int y, float size, FontStyle style, bool muted)
+        {
+            Label l = new Label();
+            l.AutoSize = true;
+            l.Text = text;
+            l.Font = new Font("Segoe UI", size, style, GraphicsUnit.Point);
+            l.ForeColor = muted ? P.Muted : P.Text;
+            if (muted) l.Tag = "muted";
+            l.Location = new Point(x, y);
+            settingsPanel.Controls.Add(l);
+            return l;
+        }
+
+        private Button SettingsButton(string text, int x, int y, int w, int h, EventHandler click)
+        {
+            Button b = new Button();
+            b.Text = text;
+            b.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = P.Border;
+            b.FlatAppearance.MouseOverBackColor = P.Hover;
+            b.FlatAppearance.MouseDownBackColor = P.Shade(P.Bar, 10);
+            b.BackColor = P.Bar;
+            b.ForeColor = P.Text;
+            b.Location = new Point(x, y);
+            b.Size = new Size(w, h);
+            b.Cursor = Cursors.Hand;
+            b.UseVisualStyleBackColor = false;
+            b.Click += click;
+            settingsPanel.Controls.Add(b);
+            return b;
+        }
+
+        private void BuildSettings()
+        {
+            settingsPanel.Dock = DockStyle.Fill;
+            settingsPanel.BackColor = P.Editor;
+            settingsPanel.Visible = false;
+            settingsPanel.AutoScroll = true;
+
+            SettingsLabel("Settings", 28, 20, 20f, FontStyle.Bold, false);
+            SettingsLabel("Colours, app icon and default app. Changes apply right away and are remembered.",
+                30, 62, 9.75f, FontStyle.Regular, true);
+
+            SettingsLabel("Theme", 28, 108, 11f, FontStyle.Bold, false);
+
+            SettingsLabel("Accent colour", 30, 150, 9.75f, FontStyle.Regular, false);
+            bAccent = SettingsButton("", 214, 143, 112, 30, delegate { PickThemeColor(0); });
+
+            SettingsLabel("Background colour", 30, 192, 9.75f, FontStyle.Regular, false);
+            bBg = SettingsButton("", 214, 185, 112, 30, delegate { PickThemeColor(1); });
+
+            SettingsLabel("Text colour", 30, 234, 9.75f, FontStyle.Regular, false);
+            bText = SettingsButton("", 214, 227, 112, 30, delegate { PickThemeColor(2); });
+
+            bResetTheme = SettingsButton("Reset colours", 30, 274, 140, 30,
+                delegate { P.ResetTheme(); AfterThemeChange(); });
+
+            SettingsLabel("App icon", 28, 332, 11f, FontStyle.Bold, false);
+
+            iconPreview = new PictureBox();
+            iconPreview.Location = new Point(30, 366);
+            iconPreview.Size = new Size(56, 56);
+            iconPreview.SizeMode = PictureBoxSizeMode.Zoom;
+            iconPreview.BackColor = P.Bar;
+            iconPreview.BorderStyle = BorderStyle.FixedSingle;
+            settingsPanel.Controls.Add(iconPreview);
+
+            bPickIcon = SettingsButton("Choose icon…", 104, 374, 132, 34,
+                delegate { PickIcon(); });
+            bResetIcon = SettingsButton("Reset icon", 244, 374, 110, 34,
+                delegate { ResetIcon(); });
+
+            SettingsLabel("Shown in the title bar and taskbar. It also updates Inkwell.exe and any shortcuts pointing at it.",
+                30, 418, 9f, FontStyle.Regular, true);
+
+            SettingsLabel("Default app", 28, 452, 11f, FontStyle.Bold, false);
+            SettingsLabel("Adds Inkwell to the “Open with” menu for text files and registers it with Windows Default apps.",
+                30, 486, 9f, FontStyle.Regular, true);
+
+            bDefaultApp = SettingsButton("Make default editor", 30, 516, 160, 34,
+                delegate { SetAsDefaultEditor(); });
+            bOpenWith = SettingsButton("Open with…", 200, 516, 110, 34,
+                delegate { ShowOpenWith(); });
+
+            setStatus.AutoSize = true;
+            setStatus.MaximumSize = new Size(880, 0);
+            setStatus.Text = "";
+            setStatus.Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            setStatus.ForeColor = P.Muted;
+            setStatus.Location = new Point(30, 570);
+            settingsPanel.Controls.Add(setStatus);
+
+            editorHost.Controls.Add(settingsPanel);
+        }
+
+        private void PickThemeColor(int which)
+        {
+            using (ColorDialog dlg = new ColorDialog())
+            {
+                dlg.FullOpen = true;
+                if (which == 0) dlg.Color = P.Accent;
+                else if (which == 1) dlg.Color = P.Bg;
+                else dlg.Color = P.Text;
+
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                Color bg = P.Bg;
+                Color accent = P.Accent;
+                Color text = P.Text;
+
+                if (which == 0) accent = dlg.Color;
+                else if (which == 1)
+                {
+                    bg = dlg.Color;
+
+                    // Keep the text readable against the new background.
+                    float diff = Math.Abs(text.GetBrightness() - bg.GetBrightness());
+                    if (diff < 0.35f)
+                    {
+                        text = bg.GetBrightness() < 0.5f
+                            ? Color.FromArgb(232, 232, 240)
+                            : Color.FromArgb(24, 24, 28);
+                    }
+                }
+                else text = dlg.Color;
+
+                P.SetTheme(bg, accent, text);
+                AfterThemeChange();
+            }
+        }
+
+        private void AfterThemeChange()
+        {
+            P.Save(dataDir);
+
+            if (appliedText.ToArgb() != P.Text.ToArgb())
+            {
+                RecolorDefaultText(appliedText, P.Text);
+                appliedText = P.Text;
+            }
+
+            UpdateThemeVisuals();
+            setStatus.Text = "";
+        }
+
+        // Text that still uses the old default colour follows the new one, so
+        // switching to a light background does not leave pale text on white.
+        private void RecolorDefaultText(Color oldColor, Color newColor)
+        {
+            int oldArgb = oldColor.ToArgb();
+            bool prev = updatingState;
+            updatingState = true;
+
+            try
+            {
+                foreach (Doc d in docs)
+                {
+                    InkBox box = d.Box as InkBox;
+                    if (box == null || box.TextLength == 0) continue;
+
+                    int saveStart = box.SelectionStart;
+                    int saveLen = box.SelectionLength;
+                    int changed = 0;
+
+                    SendMessage(box.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+                    try
+                    {
+                        for (int i = 0; i < box.TextLength; i++)
+                        {
+                            box.Select(i, 1);
+                            if (box.SelectionColor.ToArgb() != oldArgb) continue;
+                            box.SelectionColor = newColor;
+                            changed++;
+                        }
+                    }
+                    finally
+                    {
+                        box.Select(saveStart, Math.Min(saveLen, Math.Max(0, box.TextLength - saveStart)));
+                        SendMessage(box.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                        box.Invalidate();
+                    }
+
+                    if (changed > 0)
+                    {
+                        d.Dirty = true;
+                        SaveDoc(d);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                updatingState = prev;
+            }
+        }
+
+        private void UpdateThemeVisuals()
+        {
+            BackColor = P.Bg;
+            ForeColor = P.Text;
+
+            editorHost.BackColor = P.Editor;
+            hint.BackColor = P.Editor;
+            hint.ForeColor = P.Dim;
+
+            bar.BackColor = P.Bar;
+            bar.ForeColor = P.Text;
+            foreach (ToolStripItem it in bar.Items) it.ForeColor = P.Text;
+            bHighlight.Image = HighlighterIcon(Color.Yellow);
+            bColor.Image = InkIcon(P.Text);
+
+            statusPanel.BackColor = P.Bg;
+            statusLeft.ForeColor = P.Muted;
+            statusRight.ForeColor = P.Dim;
+
+            tabs.BackColor = P.Bar;
+            tabs.Invalidate();
+
+            if (menu != null)
+            {
+                StyleMenu(menu);
+                ThemeMenuItems(menu.Items);
+            }
+            if (colorDrop != null)
+            {
+                StyleMenu(colorDrop);
+                ThemeMenuItems(colorDrop.Items);
+            }
+            if (highlightDrop != null)
+            {
+                StyleMenu(highlightDrop);
+                ThemeMenuItems(highlightDrop.Items);
+            }
+            if (sizeDrop != null)
+            {
+                StyleMenu(sizeDrop);
+                ThemeMenuItems(sizeDrop.Items);
+            }
+
+            settingsPanel.BackColor = P.Editor;
+            foreach (Control c in settingsPanel.Controls)
+            {
+                Label l = c as Label;
+                if (l != null)
+                {
+                    l.ForeColor = (l.Tag as string) == "muted" ? P.Muted : P.Text;
+                    continue;
+                }
+
+                Button b = c as Button;
+                if (b != null)
+                {
+                    b.BackColor = P.Bar;
+                    b.ForeColor = P.Text;
+                    b.FlatAppearance.BorderColor = P.Border;
+                    b.FlatAppearance.MouseOverBackColor = P.Hover;
+                    b.FlatAppearance.MouseDownBackColor = P.Shade(P.Bar, 10);
+                }
+            }
+            iconPreview.BackColor = P.Bar;
+
+            foreach (Doc d in docs)
+            {
+                d.Box.BackColor = P.Editor;
+                if (d.Box.TextLength == 0) d.Box.ForeColor = P.Text;
+            }
+
+            ApplyDarkChrome();
+            UpdateSettingsControls();
+            Invalidate(true);
+            settingsPanel.Invalidate(true);
+            tabs.Invalidate();
+        }
+
+        private void ThemeMenuItems(ToolStripItemCollection items)
+        {
+            foreach (ToolStripItem it in items)
+            {
+                it.ForeColor = P.Text;
+
+                ToolStripMenuItem mi = it as ToolStripMenuItem;
+                if (mi == null) continue;
+
+                if ((mi.Tag as string) == "default")
+                {
+                    Image old = mi.Image;
+                    mi.Image = Swatch(P.Text);
+                    if (old != null) old.Dispose();
+                }
+
+                if (mi.DropDown == null) continue;
+
+                ContextMenuStrip cms = mi.DropDown as ContextMenuStrip;
+                if (cms != null)
+                {
+                    StyleMenu(cms);
+                    ThemeMenuItems(cms.Items);
+                }
+            }
+        }
+
+        private void UpdateSettingsControls()
+        {
+            ThemeColorButton(bAccent, P.Accent);
+            ThemeColorButton(bBg, P.Bg);
+            ThemeColorButton(bText, P.Text);
+
+            if (iconPreview != null)
+            {
+                Image old = iconPreview.Image;
+                iconPreview.Image = Icon == null ? null : Icon.ToBitmap();
+                if (old != null) old.Dispose();
+            }
+
+            setStatus.ForeColor = P.Muted;
+        }
+
+        private void ThemeColorButton(Button b, Color c)
+        {
+            if (b == null) return;
+            b.BackColor = c;
+            b.Text = "#" + P.Hex(c);
+            b.ForeColor = c.GetBrightness() < 0.55f ? Color.White : Color.Black;
+            b.FlatAppearance.BorderColor = P.Border;
+            b.FlatAppearance.MouseOverBackColor = P.Mix(c, Color.White, 0.14f);
+            b.FlatAppearance.MouseDownBackColor = P.Mix(c, Color.Black, 0.14f);
+        }
+
+        private void ApplyIcon()
+        {
+            try
+            {
+                string path = P.IconPath(dataDir);
+                if (path != null && File.Exists(path))
+                {
+                    if (path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                        Icon = new Icon(path);
+                    else
+                    {
+                        using (Bitmap bmp = new Bitmap(path))
+                            Icon = Icon.FromHandle(bmp.GetHicon());
+                    }
+                }
+                else
+                {
+                    try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+                }
+            }
+            catch
+            {
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            }
+
+            UpdateSettingsControls();
+        }
+
+        private void PickIcon()
+        {
+            using (OpenFileDialog dlg = new OpenFileDialog())
+            {
+                dlg.Title = "Choose an app icon";
+                dlg.Filter = "Icon or image|*.ico;*.png;*.jpg;*.jpeg;*.bmp;*.gif" +
+                             "|Icon|*.ico|Image|*.png;*.jpg;*.jpeg;*.bmp;*.gif";
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                SetCustomIcon(dlg.FileName);
+            }
+        }
+
+        private void SetCustomIcon(string source)
+        {
+            string ext = Path.GetExtension(source).ToLowerInvariant();
+            if (!P.IsIconExtension(ext))
+            {
+                setStatus.Text = "That file type is not supported.";
+                return;
+            }
+
+            try
+            {
+                string iconPath = Path.Combine(dataDir, "icon.ico");
+
+                // Load the picture before deleting old icon files, otherwise
+                // choosing the icon that is already in use would delete the source.
+                Image image = null;
+                try
+                {
+                    if (ext == ".ico") image = LoadIcoImage(source);
+                    if (image == null)
+                    {
+                        // Bitmap copy so the file is not kept locked.
+                        using (Image raw = Image.FromFile(source))
+                            image = new Bitmap(raw);
+                    }
+
+                    foreach (string e in P.IconExtensions)
+                    {
+                        string old = Path.Combine(dataDir, "icon" + e);
+                        if (old != iconPath && File.Exists(old)) File.Delete(old);
+                    }
+
+                    File.WriteAllBytes(iconPath, BuildIco(image));
+                }
+                finally
+                {
+                    if (image != null) image.Dispose();
+                }
+
+                P.IconFile = "icon.ico";
+                P.Save(dataDir);
+                ApplyIcon();
+
+                string error;
+                bool patched = ApplyExeIcon(iconPath, out error);
+                UpdateShortcuts(iconPath);
+                NotifyShell();
+
+                if (patched)
+                {
+                    try
+                    {
+                        File.WriteAllText(Path.Combine(dataDir, "icon.applied"),
+                            new FileInfo(iconPath).Length + ":" +
+                            File.GetLastWriteTimeUtc(iconPath).Ticks.ToString());
+                    }
+                    catch { }
+                }
+
+                setStatus.Text = patched
+                    ? "Icon updated in the title bar, exe and shortcuts."
+                    : "Icon updated in the app, but the exe icon could not be changed: " + error;
+            }
+            catch (Exception ex)
+            {
+                setStatus.Text = "Could not use that icon: " + ex.Message;
+            }
+        }
+
+        private void ResetIcon()
+        {
+            try
+            {
+                foreach (string e in P.IconExtensions)
+                {
+                    string old = Path.Combine(dataDir, "icon" + e);
+                    if (File.Exists(old)) File.Delete(old);
+                }
+            }
+            catch { }
+
+            P.IconFile = "";
+            P.Save(dataDir);
+            try { File.Delete(Path.Combine(dataDir, "icon.applied")); } catch { }
+
+            RestoreExeIcon();
+            UpdateShortcuts(null);
+            NotifyShell();
+            ApplyIcon();
+
+            setStatus.Text = "Icon reset.";
+        }
+
+        // Make sure a custom icon chosen in an older version also reaches the
+        // exe and shortcuts once, without patching on every launch.
+        private void EnsureExeIcon()
+        {
+            try
+            {
+                string exe = Application.ExecutablePath;
+                string marker = Path.Combine(dataDir, "icon.applied");
+                string path = P.IconPath(dataDir);
+
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    if (File.Exists(exe + ".orig"))
+                    {
+                        RestoreExeIcon();
+                        UpdateShortcuts(null);
+                        NotifyShell();
+                    }
+                    try { File.Delete(marker); } catch { }
+                    return;
+                }
+
+                string ico = Path.Combine(dataDir, "icon.ico");
+                if (!path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!File.Exists(ico) ||
+                        File.GetLastWriteTimeUtc(ico) < File.GetLastWriteTimeUtc(path))
+                    {
+                        Image source = null;
+                        try
+                        {
+                            using (Image raw = Image.FromFile(path))
+                                source = new Bitmap(raw);
+                            File.WriteAllBytes(ico, BuildIco(source));
+                        }
+                        finally
+                        {
+                            if (source != null) source.Dispose();
+                        }
+                    }
+                }
+                else ico = path;
+
+                string stamp = new FileInfo(ico).Length + ":" +
+                    File.GetLastWriteTimeUtc(ico).Ticks.ToString();
+
+                string previous = "";
+                try { previous = File.ReadAllText(marker).Trim(); } catch { }
+                if (previous == stamp) return;
+
+                string error;
+                if (ApplyExeIcon(ico, out error))
+                {
+                    try { File.WriteAllText(marker, stamp); } catch { }
+                    UpdateShortcuts(ico);
+                    NotifyShell();
+                }
+            }
+            catch { }
+        }
+
+        // ---------- default app registration ----------
+
+        private void SetAsDefaultEditor()
+        {
+            string error = Associations.Register(Application.ExecutablePath);
+            if (error == null)
+            {
+                setStatus.Text = "Registered. Choose Inkwell under “Default apps” → “.txt”.";
+                try { Process.Start("ms-settings:defaultapps?registeredAppUser=Inkwell"); }
+                catch
+                {
+                    try { Process.Start("ms-settings:defaultapps"); } catch { }
+                }
+            }
+            else
+            {
+                setStatus.Text = "Could not register Inkwell: " + error;
+            }
+        }
+
+        private void ShowOpenWith()
+        {
+            string sample = Path.Combine(dataDir, "Open with Inkwell.txt");
+            try
+            {
+                if (!File.Exists(sample)) File.WriteAllText(sample, "Open with Inkwell");
+                Process.Start("rundll32.exe", "shell32.dll,OpenAs_RunDLL \"" + sample + "\"");
+                setStatus.Text = "Tick “Always use this app” to make Inkwell the default.";
+            }
+            catch (Exception ex)
+            {
+                setStatus.Text = "Could not open the chooser: " + ex.Message;
+            }
+        }
+
+        // ---------- icon: packing, exe resources, shortcuts ----------
+
+        private static Bitmap SquareThumb(Image src, int size)
+        {
+            Bitmap bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+
+                float k = Math.Min((float)size / src.Width, (float)size / src.Height);
+                int w = Math.Max(1, (int)Math.Round(src.Width * k));
+                int h = Math.Max(1, (int)Math.Round(src.Height * k));
+                g.DrawImage(src, new Rectangle((size - w) / 2, (size - h) / 2, w, h));
+            }
+            return bmp;
+        }
+
+        private static byte[] BuildIco(Image source)
+        {
+            int[] sizes = new int[] { 16, 24, 32, 48, 64, 128, 256 };
+            List<byte[]> images = new List<byte[]>();
+
+            foreach (int size in sizes)
+            {
+                using (Bitmap bmp = SquareThumb(source, size))
+                    images.Add(IcoImage(bmp));
+            }
+
+            int offset = 6 + 16 * images.Count;
+            using (MemoryStream ms = new MemoryStream())
+            using (BinaryWriter w = new BinaryWriter(ms))
+            {
+                w.Write((ushort)0);
+                w.Write((ushort)1);
+                w.Write((ushort)images.Count);
+
+                for (int i = 0; i < images.Count; i++)
+                {
+                    int size = sizes[i];
+                    w.Write((byte)(size >= 256 ? 0 : size));
+                    w.Write((byte)(size >= 256 ? 0 : size));
+                    w.Write((byte)0);
+                    w.Write((byte)0);
+                    w.Write((ushort)1);
+                    w.Write((ushort)32);
+                    w.Write((uint)images[i].Length);
+                    w.Write((uint)offset);
+                    offset += images[i].Length;
+                }
+
+                foreach (byte[] img in images) w.Write(img);
+                return ms.ToArray();
+            }
+        }
+
+        private static byte[] IcoImage(Bitmap bmp)
+        {
+            int w = bmp.Width;
+            int h = bmp.Height;
+            int xorStride = w * 4;
+            int xorSize = xorStride * h;
+            int maskStride = ((w + 31) / 32) * 4;
+            int maskSize = maskStride * h;
+
+            byte[] data = new byte[40 + xorSize + maskSize];
+            using (MemoryStream ms = new MemoryStream(data))
+            using (BinaryWriter wtr = new BinaryWriter(ms))
+            {
+                wtr.Write(40);
+                wtr.Write(w);
+                wtr.Write(h * 2);
+                wtr.Write((ushort)1);
+                wtr.Write((ushort)32);
+                wtr.Write(0);
+                wtr.Write(xorSize + maskSize);
+                wtr.Write(0);
+                wtr.Write(0);
+                wtr.Write(0);
+                wtr.Write(0);
+            }
+
+            BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h),
+                ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                int maskBase = 40 + xorSize;
+                byte[] row = new byte[xorStride];
+                for (int y = 0; y < h; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(bd.Scan0, y * bd.Stride), row, 0, xorStride);
+                    Array.Copy(row, 0, data, 40 + (h - 1 - y) * xorStride, xorStride);
+
+                    int maskRow = maskBase + (h - 1 - y) * maskStride;
+                    for (int x = 0; x < w; x++)
+                    {
+                        if (row[x * 4 + 3] != 0) continue;
+                        data[maskRow + (x >> 3)] |= (byte)(0x80 >> (x & 7));
+                    }
+                }
+            }
+            finally
+            {
+                bmp.UnlockBits(bd);
+            }
+
+            return data;
+        }
+
+        private static List<IcoEntry> ParseIco(byte[] b)
+        {
+            List<IcoEntry> list = new List<IcoEntry>();
+            if (b == null || b.Length < 6) return list;
+
+            int count = BitConverter.ToUInt16(b, 4);
+            for (int i = 0; i < count; i++)
+            {
+                int p = 6 + i * 16;
+                if (p + 16 > b.Length) break;
+
+                int w = b[p];
+                int h = b[p + 1];
+                if (w == 0) w = 256;
+                if (h == 0) h = 256;
+
+                int planes = BitConverter.ToUInt16(b, p + 4);
+                int bits = BitConverter.ToUInt16(b, p + 6);
+                int size = (int)BitConverter.ToUInt32(b, p + 8);
+                int off = (int)BitConverter.ToUInt32(b, p + 12);
+
+                if (size <= 0 || off <= 0 || off + size > b.Length) continue;
+
+                IcoEntry e = new IcoEntry();
+                e.Width = w;
+                e.Height = h;
+                e.Planes = planes;
+                e.BitCount = bits;
+                e.Data = new byte[size];
+                Array.Copy(b, off, e.Data, 0, size);
+                list.Add(e);
+            }
+            return list;
+        }
+
+        private static Image LoadIcoImage(string path)
+        {
+            try
+            {
+                List<IcoEntry> entries = ParseIco(File.ReadAllBytes(path));
+                if (entries.Count == 0) return null;
+
+                IcoEntry best = entries[0];
+                foreach (IcoEntry e in entries)
+                    if (e.Width * e.Height > best.Width * best.Height) best = e;
+
+                // PNG-compressed frame.
+                if (best.Data.Length > 8 &&
+                    best.Data[0] == 0x89 && best.Data[1] == 0x50 &&
+                    best.Data[2] == 0x4E && best.Data[3] == 0x47)
+                {
+                    return Image.FromStream(new MemoryStream(best.Data));
+                }
+
+                // 32-bit DIB frame.
+                if (best.BitCount == 32 && best.Data.Length >= 40)
+                {
+                    int w = BitConverter.ToInt32(best.Data, 4);
+                    int h = Math.Abs(BitConverter.ToInt32(best.Data, 8)) / 2;
+                    if (w > 0 && h > 0)
+                    {
+                        int xorStride = w * 4;
+                        int start = 40;
+                        if (best.Data.Length >= start + xorStride * h)
+                        {
+                            Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+                            BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h),
+                                ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                            try
+                            {
+                                byte[] row = new byte[xorStride];
+                                for (int y = 0; y < h; y++)
+                                {
+                                    Array.Copy(best.Data, start + (h - 1 - y) * xorStride,
+                                        row, 0, xorStride);
+                                    Marshal.Copy(row, 0, IntPtr.Add(bd.Scan0, y * bd.Stride), xorStride);
+                                }
+                            }
+                            finally
+                            {
+                                bmp.UnlockBits(bd);
+                            }
+                            return bmp;
+                        }
+                    }
+                }
+
+                using (Icon icon = new Icon(path))
+                    return icon.ToBitmap();
+            }
+            catch { return null; }
+        }
+
+        private static bool PatchResources(string path, List<IcoEntry> entries)
+        {
+            if (entries.Count == 0) return false;
+
+            IntPtr update = BeginUpdateResource(path, false);
+            if (update == IntPtr.Zero) return false;
+
+            bool ok = true;
+            try
+            {
+                using (MemoryStream ms = new MemoryStream())
+                using (BinaryWriter w = new BinaryWriter(ms))
+                {
+                    w.Write((ushort)0);
+                    w.Write((ushort)1);
+                    w.Write((ushort)entries.Count);
+
+                    for (int i = 0; i < entries.Count; i++)
+                    {
+                        IcoEntry e = entries[i];
+                        int id = 2 + i;
+
+                        if (!UpdateResource(update, (IntPtr)RT_ICON, (IntPtr)id, 0,
+                            e.Data, (uint)e.Data.Length))
+                            ok = false;
+
+                        w.Write((byte)(e.Width >= 256 ? 0 : e.Width));
+                        w.Write((byte)(e.Height >= 256 ? 0 : e.Height));
+                        w.Write((byte)0);
+                        w.Write((byte)0);
+                        w.Write((ushort)(e.Planes <= 0 ? 1 : e.Planes));
+                        w.Write((ushort)(e.BitCount <= 0 ? 32 : e.BitCount));
+                        w.Write((uint)e.Data.Length);
+                        w.Write((ushort)id);
+                    }
+
+                    byte[] group = ms.ToArray();
+                    if (!UpdateResource(update, (IntPtr)RT_GROUP_ICON, (IntPtr)MAIN_ICON_GROUP, 0,
+                        group, (uint)group.Length))
+                        ok = false;
+                }
+            }
+            catch { ok = false; }
+
+            if (!EndUpdateResource(update, !ok)) ok = false;
+            return ok;
+        }
+
+        private bool ApplyExeIcon(string icoPath, out string error)
+        {
+            error = "";
+            string exe = Application.ExecutablePath;
+
+            List<IcoEntry> entries = ParseIco(File.ReadAllBytes(icoPath));
+            if (entries.Count == 0)
+            {
+                error = "the icon file has no images";
+                return false;
+            }
+
+            string stamp = Guid.NewGuid().ToString("N").Substring(0, 8);
+            string tmp = exe + "." + stamp + ".new";
+            string old = exe + "." + stamp + ".old";
+            string original = exe + ".orig";
+
+            try
+            {
+                try { File.Delete(tmp); } catch { }
+
+                File.Copy(exe, tmp, true);
+                if (!PatchResources(tmp, entries))
+                {
+                    error = "the resource update failed";
+                    try { File.Delete(tmp); } catch { }
+                    return false;
+                }
+
+                // Make sure the patched file is a loadable image with an icon.
+                bool valid = false;
+                try
+                {
+                    using (Icon probe = Icon.ExtractAssociatedIcon(tmp))
+                        valid = probe != null;
+                }
+                catch { valid = false; }
+
+                if (!valid)
+                {
+                    error = "the patched copy was not valid";
+                    try { File.Delete(tmp); } catch { }
+                    return false;
+                }
+
+                if (!File.Exists(original)) File.Copy(exe, original, true);
+
+                File.Move(exe, old);
+                try
+                {
+                    File.Move(tmp, exe);
+                }
+                catch
+                {
+                    File.Move(old, exe);
+                    throw;
+                }
+
+                // The renamed old copy is the running image and may stay locked
+                // until the app exits; the next start removes it.
+                try { File.Delete(old); } catch { }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                try { File.Delete(tmp); } catch { }
+                return false;
+            }
+        }
+
+        private void RestoreExeIcon()
+        {
+            string exe = Application.ExecutablePath;
+            string original = exe + ".orig";
+
+            if (!File.Exists(original)) return;
+
+            try
+            {
+                string stamp = Guid.NewGuid().ToString("N").Substring(0, 8);
+                string tmp = exe + "." + stamp + ".restore";
+                string old = exe + "." + stamp + ".old";
+
+                File.Copy(original, tmp, true);
+                File.Move(exe, old);
+                try
+                {
+                    File.Move(tmp, exe);
+                }
+                catch
+                {
+                    File.Move(old, exe);
+                    throw;
+                }
+
+                try { File.Delete(old); } catch { }
+                try { File.Delete(original); } catch { }
+            }
+            catch { }
+        }
+
+        private void UpdateShortcuts(string iconPath)
+        {
+            try
+            {
+                string exe = Application.ExecutablePath;
+                string iconLocation = iconPath == null ? exe + ",0" : iconPath + ",0";
+
+                List<string> dirs = new List<string>();
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory));
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms));
+                dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
+
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return;
+                object shell = Activator.CreateInstance(shellType);
+
+                foreach (string dir in dirs)
+                {
+                    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+
+                    string[] files;
+                    try { files = Directory.GetFiles(dir, "*.lnk", SearchOption.AllDirectories); }
+                    catch { continue; }
+
+                    foreach (string lnk in files)
+                    {
+                        try
+                        {
+                            object sc = shellType.InvokeMember("CreateShortcut",
+                                BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                            Type sct = sc.GetType();
+
+                            string target = sct.InvokeMember("TargetPath",
+                                BindingFlags.GetProperty, null, sc, null) as string;
+                            if (!string.Equals(target, exe, StringComparison.OrdinalIgnoreCase)) continue;
+
+                            sct.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc,
+                                new object[] { iconLocation });
+                            sct.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void NotifyShell()
+        {
+            try { SHChangeNotify(SHCNE_ASSOCCHANGED, 0, IntPtr.Zero, IntPtr.Zero); }
+            catch { }
+        }
+
+        private void CleanupIconSwap()
+        {
+            string exe = Application.ExecutablePath;
+            try
+            {
+                string dir = Path.GetDirectoryName(exe);
+                string name = Path.GetFileName(exe);
+                foreach (string f in Directory.GetFiles(dir, name + ".*"))
+                {
+                    int dot = f.LastIndexOf('.');
+                    if (dot < 0) continue;
+                    string ext = f.Substring(dot + 1).ToLowerInvariant();
+                    if (ext != "old" && ext != "new" && ext != "restore") continue;
+                    try { File.Delete(f); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private void BuildToolbar()
+        {
+            bar.Dock = DockStyle.Top;
+            bar.GripStyle = ToolStripGripStyle.Hidden;
+            bar.CanOverflow = false;
+            bar.BackColor = P.Bar;
+            bar.ForeColor = P.Text;
+            bar.Padding = new Padding(12, 7, 12, 7);
+            bar.Renderer = new DarkRenderer();
+            bar.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            bar.AutoSize = true;
+
+            ConfigureToggle(bBold, "B", new Font("Segoe UI", 10f, FontStyle.Bold), "Bold  (Ctrl+B)");
+            bBold.Click += delegate { ToggleStyle(FontStyle.Bold); };
+
+            ConfigureToggle(bItalic, "I", new Font("Segoe UI", 10f, FontStyle.Italic), "Italic  (Ctrl+I)");
+            bItalic.Click += delegate { ToggleStyle(FontStyle.Italic); };
+
+            ConfigureToggle(bUnderline, "U", new Font("Segoe UI", 10f, FontStyle.Underline), "Underline  (Ctrl+U)");
+            bUnderline.Click += delegate { ToggleStyle(FontStyle.Underline); };
+
+            ConfigureToggle(bStrike, "S", new Font("Segoe UI", 10f, FontStyle.Strikeout), "Strikethrough");
+            bStrike.Click += delegate { ToggleStyle(FontStyle.Strikeout); };
+
+            ConfigureGlyphButton(bUndo, ToolGlyph.Undo, "Undo  (Ctrl+Z)");
+            bUndo.Click += delegate { UndoEdit(); };
+            ConfigureGlyphButton(bRedo, ToolGlyph.Redo, "Redo  (Ctrl+Y)");
+            bRedo.Click += delegate { RedoEdit(); };
+
+            sizeDrop = new ContextMenuStrip();
+            StyleMenu(sizeDrop);
+            string[] sizes = new string[] { "9", "10", "11", "12", "14", "16", "18", "20", "24", "28", "32", "36", "48" };
+            foreach (string s in sizes)
+            {
+                string val = s;
+                ToolStripMenuItem mi = new ToolStripMenuItem(val + " pt");
+                mi.ForeColor = P.Text;
+                mi.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+                mi.Click += delegate { ApplyFontSize(val); };
+                sizeDrop.Items.Add(mi);
+            }
+
+            bSize.AutoSize = false;
+            bSize.Size = new Size(58, 30);
+            bSize.Margin = new Padding(4, 0, 4, 0);
+            bSize.Text = "12";
+            bSize.ToolTipText = "Font size";
+            bSize.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+            bSize.ShowDropDownArrow = true;
+            bSize.DropDown = sizeDrop;
+
+            ((AlignGlyphButton)bAlignL).Align = HorizontalAlignment.Left;
+            bAlignL.ToolTipText = "Align left";
+            bAlignL.Click += delegate { SetAlign(HorizontalAlignment.Left); };
+
+            ((AlignGlyphButton)bAlignC).Align = HorizontalAlignment.Center;
+            bAlignC.ToolTipText = "Align centre";
+            bAlignC.Click += delegate { SetAlign(HorizontalAlignment.Center); };
+
+            ((AlignGlyphButton)bAlignR).Align = HorizontalAlignment.Right;
+            bAlignR.ToolTipText = "Align right";
+            bAlignR.Click += delegate { SetAlign(HorizontalAlignment.Right); };
+
+            ConfigureGlyphButton(bBullet, ToolGlyph.Bullets, "Bulleted list");
+            bBullet.Click += delegate { ToggleBullet(); };
+
+            ConfigureGlyphButton(bIndent, ToolGlyph.Indent, "Increase indent");
+            bIndent.Click += delegate { ChangeIndent(24); };
+            ConfigureGlyphButton(bOutdent, ToolGlyph.Outdent, "Decrease indent");
+            bOutdent.Click += delegate { ChangeIndent(-24); };
+
+            ConfigureGlyphButton(bExport, ToolGlyph.Export, "Export a copy  (Ctrl+E)");
+            bExport.Click += delegate { ExportAs(); };
+
+            bColor.AutoSize = false;
+            bColor.Size = new Size(42, 30);
+            bColor.Margin = new Padding(2, 0, 2, 0);
+            bColor.Image = InkIcon(P.Text);
+            bColor.ImageAlign = ContentAlignment.MiddleCenter;
+            bColor.ToolTipText = "Text colour";
+            bColor.ForeColor = P.Text;
+            bColor.ShowDropDownArrow = true;
+            colorDrop = new ContextMenuStrip();
+            StyleMenu(colorDrop);
+            FillColors(colorDrop.Items);
+            colorDrop.Opening += delegate { UpdateColorChecks(colorDrop.Items); };
+            bColor.DropDown = colorDrop;
+
+            bHighlight.AutoSize = false;
+            bHighlight.Size = new Size(46, 30);
+            bHighlight.Margin = new Padding(2, 0, 2, 0);
+            bHighlight.Image = HighlighterIcon(Color.Yellow);
+            bHighlight.ImageAlign = ContentAlignment.MiddleCenter;
+            bHighlight.ToolTipText = "Highlight";
+            bHighlight.ForeColor = P.Text;
+            bHighlight.ShowDropDownArrow = true;
+            highlightDrop = new ContextMenuStrip();
+            StyleMenu(highlightDrop);
+            FillHighlights(highlightDrop.Items);
+            bHighlight.DropDown = highlightDrop;
+
+            ToolStripButton bClear = new ToolStripButton();
+            bClear.AutoSize = false;
+            bClear.Size = new Size(74, 30);
+            bClear.Margin = new Padding(2, 0, 2, 0);
+            bClear.Text = "Clear";
+            bClear.ToolTipText = "Clear formatting";
+            bClear.ForeColor = P.Muted;
+            bClear.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            bClear.Click += delegate { ClearFormatting(); };
+
+            bar.CanOverflow = true;
+
+            bar.Items.Add(bUndo);
+            bar.Items.Add(bRedo);
+            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(bBold);
+            bar.Items.Add(bItalic);
+            bar.Items.Add(bUnderline);
+            bar.Items.Add(bStrike);
+            bar.Items.Add(bSize);
+            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(bAlignL);
+            bar.Items.Add(bAlignC);
+            bar.Items.Add(bAlignR);
+            bar.Items.Add(bBullet);
+            bar.Items.Add(bIndent);
+            bar.Items.Add(bOutdent);
+            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(bColor);
+            bar.Items.Add(bHighlight);
+            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(bExport);
+            bar.Items.Add(bClear);
+        }
+
+        private void ConfigureGlyphButton(GlyphButton b, ToolGlyph glyph, string tip)
+        {
+            b.Glyph = glyph;
+            b.AutoSize = false;
+            b.Size = new Size(32, 30);
+            b.Margin = new Padding(2, 0, 2, 0);
+            b.ToolTipText = tip;
+            b.CheckOnClick = false;
+            b.AutoToolTip = true;
+            b.DisplayStyle = ToolStripItemDisplayStyle.None;
+        }
+
+        private void UndoEdit()
+        {
+            if (rtf == null || !rtf.CanUndo) return;
+            rtf.Undo();
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void RedoEdit()
+        {
+            if (rtf == null || !rtf.CanRedo) return;
+            rtf.Redo();
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void ApplyFontSize(string text)
+        {
+            if (!HasFormatTarget()) return;
+
+            float size;
+            if (!float.TryParse(text, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out size)) return;
+            if (size < 6f || size > 96f) size = Math.Max(6f, Math.Min(96f, size));
+
+            InkBox box = (InkBox)rtf;
+            ForEachSpan(delegate
+            {
+                TransformFonts(delegate(Font cur)
+                {
+                    return new Font(cur.FontFamily, size, cur.Style, GraphicsUnit.Point);
+                });
+            });
+
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void SetAlign(HorizontalAlignment align)
+        {
+            if (!HasFormatTarget()) return;
+            InkBox box = (InkBox)rtf;
+            ForEachSpan(delegate { box.SelectionAlignment = align; });
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void ToggleBullet()
+        {
+            if (!HasFormatTarget()) return;
+
+            InkBox box = (InkBox)rtf;
+            bool allBullets = true;
+            List<int[]> spans = SelectionSpans();
+            foreach (int[] span in spans)
+            {
+                int len = Math.Min(span[1], box.TextLength - span[0]);
+                if (len <= 0) continue;
+                box.Select(span[0], len);
+                if (!box.SelectionBullet) { allBullets = false; break; }
+            }
+
+            bool turnOn = !allBullets;
+            ForEachSpan(delegate
+            {
+                try { box.SelectionBullet = turnOn; } catch { }
+            });
+
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void ChangeIndent(int delta)
+        {
+            if (!HasFormatTarget()) return;
+            InkBox box = (InkBox)rtf;
+            ForEachSpan(delegate
+            {
+                int v = box.SelectionIndent + delta;
+                box.SelectionIndent = Math.Max(0, Math.Min(720, v));
+            });
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void ConfigureToggle(ToolStripButton b, string text, Font font, string tip)
+        {
+            b.AutoSize = false;
+            b.Size = new Size(34, 30);
+            b.Margin = new Padding(2, 0, 2, 0);
+            b.Text = text;
+            b.Font = font;
+            b.ForeColor = P.Text;
+            b.ToolTipText = tip;
+            b.CheckOnClick = false;
+            b.DisplayStyle = ToolStripItemDisplayStyle.Text;
+        }
+
+        private void BuildStatus()
+        {
+            statusPanel.Dock = DockStyle.Bottom;
+            statusPanel.Height = 32;
+            statusPanel.BackColor = P.Bg;
+            statusPanel.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (Pen p = new Pen(P.Border))
+                    e.Graphics.DrawLine(p, 0, 0, statusPanel.Width, 0);
+            };
+
+            statusLeft.Dock = DockStyle.Left;
+            statusLeft.Width = 320;
+            statusLeft.AutoSize = false;
+            statusLeft.TextAlign = ContentAlignment.MiddleLeft;
+            statusLeft.Padding = new Padding(20, 0, 0, 0);
+            statusLeft.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            statusLeft.ForeColor = P.Muted;
+            statusLeft.Text = "Saved";
+
+            statusRight.Dock = DockStyle.Right;
+            statusRight.Width = 300;
+            statusRight.AutoSize = false;
+            statusRight.TextAlign = ContentAlignment.MiddleRight;
+            statusRight.Padding = new Padding(0, 0, 20, 0);
+            statusRight.Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+            statusRight.ForeColor = P.Dim;
+            statusRight.Text = "";
+
+            statusPanel.Controls.Add(statusLeft);
+            statusPanel.Controls.Add(statusRight);
+        }
+
+        private void BuildMenus()
+        {
+            menu = new ContextMenuStrip();
+            StyleMenu(menu);
+
+            ToolStripMenuItem miUndo = MenuItem("Undo", "Ctrl+Z");
+            miUndo.Click += delegate { UndoEdit(); };
+            ToolStripMenuItem miRedo = MenuItem("Redo", "Ctrl+Y");
+            miRedo.Click += delegate { RedoEdit(); };
+
+            ToolStripMenuItem miBold = MenuItem("Bold", "Ctrl+B");
+            miBold.Click += delegate { ToggleStyle(FontStyle.Bold); };
+            ToolStripMenuItem miItalic = MenuItem("Italic", "Ctrl+I");
+            miItalic.Click += delegate { ToggleStyle(FontStyle.Italic); };
+            ToolStripMenuItem miUnder = MenuItem("Underline", "Ctrl+U");
+            miUnder.Click += delegate { ToggleStyle(FontStyle.Underline); };
+            ToolStripMenuItem miStrike = MenuItem("Strikethrough", "");
+            miStrike.Click += delegate { ToggleStyle(FontStyle.Strikeout); };
+
+            ToolStripMenuItem miWeight = MenuItem("Weight", "");
+            miWeight.DropDown = new ContextMenuStrip();
+            StyleMenu((ContextMenuStrip)miWeight.DropDown);
+            AddWeightItems(((ContextMenuStrip)miWeight.DropDown).Items);
+
+            ToolStripMenuItem miColor = MenuItem("Colour", "");
+            miColor.DropDown = new ContextMenuStrip();
+            StyleMenu((ContextMenuStrip)miColor.DropDown);
+            FillColors(((ContextMenuStrip)miColor.DropDown).Items);
+
+            ToolStripMenuItem miClear = MenuItem("Clear formatting", "");
+            miClear.Click += delegate { ClearFormatting(); };
+
+            ToolStripMenuItem miCut = MenuItem("Cut", "Ctrl+X");
+            miCut.Click += delegate { if (rtf != null && rtf.SelectionLength > 0) rtf.Cut(); };
+            ToolStripMenuItem miCopy = MenuItem("Copy", "Ctrl+C");
+            miCopy.Click += delegate { if (rtf != null && rtf.SelectionLength > 0) rtf.Copy(); };
+            ToolStripMenuItem miPaste = MenuItem("Paste", "Ctrl+V");
+            miPaste.Click += delegate { PastePlainOrRich(); };
+            ToolStripMenuItem miAll = MenuItem("Select all", "Ctrl+A");
+            miAll.Click += delegate { if (rtf != null) rtf.SelectAll(); };
+
+            ToolStripMenuItem miExport = MenuItem("Export a copy…", "Ctrl+E");
+            miExport.Click += delegate { ExportAs(); };
+
+            menu.Items.Add(miUndo);
+            menu.Items.Add(miRedo);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miBold);
+            menu.Items.Add(miItalic);
+            menu.Items.Add(miUnder);
+            menu.Items.Add(miStrike);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miWeight);
+            menu.Items.Add(miColor);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miClear);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miCut);
+            menu.Items.Add(miCopy);
+            menu.Items.Add(miPaste);
+            menu.Items.Add(miAll);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miExport);
+
+            menu.Opening += delegate(object s, System.ComponentModel.CancelEventArgs e)
+            {
+                if (rtf == null) { e.Cancel = true; return; }
+                InkBox box = rtf as InkBox;
+                bool hasSel = rtf.SelectionLength > 0;
+                bool canFormat = hasSel || (box != null && box.HasExtras);
+                miUndo.Enabled = rtf.CanUndo;
+                miRedo.Enabled = rtf.CanRedo;
+                miBold.Enabled = canFormat;
+                miItalic.Enabled = canFormat;
+                miUnder.Enabled = canFormat;
+                miStrike.Enabled = canFormat;
+                miWeight.Enabled = canFormat;
+                miColor.Enabled = canFormat;
+                miClear.Enabled = canFormat;
+                miCut.Enabled = hasSel;
+                miCopy.Enabled = hasSel;
+                try { miPaste.Enabled = Clipboard.ContainsText() || Clipboard.ContainsData(DataFormats.Rtf); }
+                catch { miPaste.Enabled = false; }
+                UpdateChecks();
+            };
+        }
+
+        private ToolStripMenuItem MenuItem(string text, string shortcut)
+        {
+            ToolStripMenuItem mi = new ToolStripMenuItem(text);
+            mi.ForeColor = P.Text;
+            mi.ShortcutKeyDisplayString = shortcut;
+            mi.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+            return mi;
+        }
+
+        private void StyleMenu(ContextMenuStrip m)
+        {
+            m.BackColor = P.Bar;
+            m.ForeColor = P.Text;
+            m.Renderer = new DarkRenderer();
+            m.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+            m.ShowImageMargin = true;
+            m.Padding = new Padding(2, 4, 2, 4);
+        }
+
+        private void AddWeightItems(ToolStripItemCollection items)
+        {
+            string[] names = new string[] { "Thin", "Normal", "Bold" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                int w = i;
+                ToolStripMenuItem mi = new ToolStripMenuItem(names[i]);
+                mi.Tag = "weight:" + i;
+                mi.ForeColor = P.Text;
+                mi.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+                mi.Click += delegate { SetWeight(w); };
+                items.Add(mi);
+            }
+        }
+
+        private static Color HighlightTone(Color paint)
+        {
+            float t = P.Bg.GetBrightness() < 0.5f ? 0.30f : 0.58f;
+            return P.Mix(P.Editor, paint, t);
+        }
+
+        // A monochrome "A" sitting on a solid highlight bar. The thicker bar is
+        // what distinguishes it from the text-colour button.
+        private static Image HighlighterIcon(Color paint)
+        {
+            Bitmap bmp = new Bitmap(16, 16);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                using (Font f = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (StringFormat sf = new StringFormat())
+                using (SolidBrush br = new SolidBrush(P.Text))
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString("A", f, br, new RectangleF(0, -3, 16, 11), sf);
+                }
+
+                using (GraphicsPath bar = RoundRect(new Rectangle(2, 10, 12, 5), 1.5f))
+                using (SolidBrush br = new SolidBrush(P.Text))
+                    g.FillPath(br, bar);
+            }
+            return bmp;
+        }
+
+        private void FillHighlights(ToolStripItemCollection items)
+        {
+            ToolStripMenuItem none = new ToolStripMenuItem("No highlight");
+            none.Tag = "none";
+            none.ForeColor = P.Text;
+            none.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+            none.Click += delegate { ApplyHighlight(Color.Empty); };
+            items.Add(none);
+            items.Add(new ToolStripSeparator());
+
+            string[] names = new string[] { "Yellow", "Green", "Blue", "Pink", "Orange" };
+            Color[] paints = new Color[]
+            {
+                Color.Yellow, Color.LimeGreen, Color.DodgerBlue, Color.HotPink, Color.DarkOrange
+            };
+
+            for (int i = 0; i < names.Length; i++)
+            {
+                Color c = HighlightTone(paints[i]);
+                ToolStripMenuItem mi = new ToolStripMenuItem(names[i], Swatch(c));
+                mi.Tag = paints[i];
+                mi.ForeColor = P.Text;
+                mi.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+                mi.Click += delegate { ApplyHighlight(c); };
+                items.Add(mi);
+            }
+        }
+
+        private void ApplyHighlight(Color c)
+        {
+            if (!HasFormatTarget()) return;
+            InkBox box = (InkBox)rtf;
+            Color fill = c == Color.Empty ? P.Editor : c;
+            ForEachSpan(delegate { box.SelectionBackColor = fill; });
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void FillColors(ToolStripItemCollection items)
+        {
+            for (int i = 0; i < P.Inks.Length; i++)
+            {
+                int which = i;
+                Color c = i == 0 ? P.Text : P.Inks[i];
+                ToolStripMenuItem mi = new ToolStripMenuItem(P.InkNames[i], Swatch(c));
+                mi.Tag = i == 0 ? (object)"default" : c;
+                mi.ForeColor = P.Text;
+                mi.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+                mi.Click += delegate { ApplyColor(which == 0 ? P.Text : c); };
+                items.Add(mi);
+            }
+            items.Add(new ToolStripSeparator());
+            ToolStripMenuItem custom = new ToolStripMenuItem("Custom…");
+            custom.ForeColor = P.Text;
+            custom.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular);
+            custom.Click += delegate { PickCustomColor(); };
+            items.Add(custom);
+        }
+
+        private void UpdateChecks()
+        {
+            if (rtf == null) return;
+            Font f = rtf.SelectionFont;
+            bool bold = false, italic = false, under = false, strike = false, thin = false;
+            if (f != null)
+            {
+                bold = (f.Style & FontStyle.Bold) == FontStyle.Bold;
+                italic = (f.Style & FontStyle.Italic) == FontStyle.Italic;
+                under = (f.Style & FontStyle.Underline) == FontStyle.Underline;
+                strike = (f.Style & FontStyle.Strikeout) == FontStyle.Strikeout;
+                thin = f.FontFamily.Name.EndsWith(" Light", StringComparison.OrdinalIgnoreCase) && !bold;
+            }
+
+            foreach (ToolStripItem it in menu.Items)
+            {
+                ToolStripMenuItem mi = it as ToolStripMenuItem;
+                if (mi == null) continue;
+                if (mi.Text == "Bold") mi.Checked = bold;
+                else if (mi.Text == "Italic") mi.Checked = italic;
+                else if (mi.Text == "Underline") mi.Checked = under;
+                else if (mi.Text == "Strikethrough") mi.Checked = strike;
+                else if (mi.Text == "Weight" && mi.DropDown != null)
+                {
+                    foreach (ToolStripItem w in mi.DropDown.Items)
+                    {
+                        ToolStripMenuItem wm = w as ToolStripMenuItem;
+                        if (wm == null) continue;
+                        string tag = wm.Tag as string;
+                        if (tag == "weight:0") wm.Checked = thin;
+                        else if (tag == "weight:1") wm.Checked = !bold && !thin;
+                        else if (tag == "weight:2") wm.Checked = bold;
+                    }
+                }
+                else if (mi.Text == "Colour" && mi.DropDown != null)
+                {
+                    UpdateColorChecks(mi.DropDown.Items);
+                }
+            }
+        }
+
+        private void UpdateColorChecks(ToolStripItemCollection items)
+        {
+            if (rtf == null) return;
+            Color cur = rtf.SelectionColor;
+            foreach (ToolStripItem it in items)
+            {
+                ToolStripMenuItem mi = it as ToolStripMenuItem;
+                if (mi == null) continue;
+
+                if (mi.Tag is Color)
+                {
+                    Color c = (Color)mi.Tag;
+                    mi.Checked = c.ToArgb() == cur.ToArgb();
+                }
+                else if ((mi.Tag as string) == "default")
+                {
+                    mi.Checked = P.Text.ToArgb() == cur.ToArgb();
+                }
+            }
+        }
+
+        private void UpdateToolbarState()
+        {
+            Font f = rtf == null ? null : rtf.SelectionFont;
+            bBold.Checked = f != null && (f.Style & FontStyle.Bold) == FontStyle.Bold;
+            bItalic.Checked = f != null && (f.Style & FontStyle.Italic) == FontStyle.Italic;
+            bUnderline.Checked = f != null && (f.Style & FontStyle.Underline) == FontStyle.Underline;
+            bStrike.Checked = f != null && (f.Style & FontStyle.Strikeout) == FontStyle.Strikeout;
+            bColor.Image = InkIcon(rtf == null ? P.Text : rtf.SelectionColor);
+
+            if (rtf == null) return;
+
+            bUndo.Enabled = rtf.CanUndo;
+            bRedo.Enabled = rtf.CanRedo;
+
+            float size = f != null ? f.Size : 12f;
+            bSize.Text = ((int)Math.Round(size)).ToString();
+
+            bAlignL.Checked = rtf.SelectionAlignment == HorizontalAlignment.Left;
+            bAlignC.Checked = rtf.SelectionAlignment == HorizontalAlignment.Center;
+            bAlignR.Checked = rtf.SelectionAlignment == HorizontalAlignment.Right;
+            bBullet.Checked = rtf.SelectionBullet;
+            bIndent.Enabled = rtf.SelectionIndent < 720;
+            bOutdent.Enabled = rtf.SelectionIndent > 0;
+        }
+
+        // ---------- documents & tabs ----------
+
+        // Called before the window is shown, for "open with Inkwell" launches.
+        public void OpenPathLater(string path)
+        {
+            pendingOpen = path;
+        }
+
+        private void StartOpenListener()
+        {
+            if (openListenerStarted) return;
+            openListenerStarted = true;
+
+            Thread t = new Thread(delegate()
+            {
+                string name = "Inkwell.Open." + Environment.UserName;
+
+                while (true)
+                {
+                    try
+                    {
+                        using (NamedPipeServerStream srv = new NamedPipeServerStream(
+                            name, PipeDirection.In, 1))
+                        {
+                            srv.WaitForConnection();
+
+                            string line;
+                            using (StreamReader r = new StreamReader(srv))
+                                line = r.ReadLine();
+
+                            if (string.IsNullOrEmpty(line)) continue;
+
+                            string message = line;
+                            BeginInvoke((Action)delegate
+                            {
+                                if (message == "__show__") ShowSelf();
+                                else OpenExternal(message);
+                            });
+                        }
+                    }
+                    catch
+                    {
+                        Thread.Sleep(800);
+                    }
+                }
+            });
+
+            t.IsBackground = true;
+            t.Name = "Inkwell open listener";
+            t.Start();
+        }
+
+        private void ShowSelf()
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Activate();
+            BringToFront();
+        }
+
+        internal void OpenExternal(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+
+                Doc d = CreateDoc(NewId());
+                ApplyInkDefaults(d.Box);
+
+                if (path.EndsWith(".rtf", StringComparison.OrdinalIgnoreCase)
+                    || path.EndsWith(".inkwell", StringComparison.OrdinalIgnoreCase))
+                    d.Box.LoadFile(path, RichTextBoxStreamType.RichText);
+                else
+                    d.Box.Text = File.ReadAllText(path);
+
+                UpdateTitle(d);
+                Activate(d);
+                d.Box.Focus();
+                SaveDoc(d);
+                SaveSession();
+            }
+            catch (Exception ex)
+            {
+                setStatus.Text = "Could not open that file: " + ex.Message;
+            }
+        }
+
+        private static string NewId()
+        {
+            return DateTime.UtcNow.Ticks.ToString("x") + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+        }
+
+        private Doc CreateDoc(string id)
+        {
+            Doc d = new Doc();
+            d.Id = id;
+            d.FilePath = Path.Combine(docsDir, id + ".rtf");
+
+            InkBox box = new InkBox();
+            box.Dock = DockStyle.Fill;
+            box.BorderStyle = BorderStyle.None;
+            box.BackColor = P.Editor;
+            box.ForeColor = P.Text;
+            box.Font = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Point);
+            box.WordWrap = true;
+            box.ScrollBars = RichTextBoxScrollBars.Vertical;
+            box.AcceptsTab = true;
+            box.DetectUrls = false;
+            box.HideSelection = false;
+            box.ShortcutsEnabled = true;
+            box.Visible = false;
+            box.Tag = d;
+            box.TextChanged += BoxTextChanged;
+            box.SelectionChanged += BoxSelectionChanged;
+            box.MouseDown += BoxMouseDown;
+            box.ExtrasChanged += BoxExtrasChanged;
+            box.ContextMenuStrip = menu;
+            box.HandleCreated += delegate { ApplyBoxTheme(box); };
+
+            d.Box = box;
+            docs.Add(d);
+            editorHost.Controls.Add(box);
+            if (!loading) EnableFileDrop(box);
+            if (box.IsHandleCreated) ApplyBoxTheme(box);
+
+            tabs.Titles.Add(d.Title);
+            tabs.Invalidate();
+            return d;
+        }
+
+        private static void ApplyBoxTheme(RichTextBox box)
+        {
+            try { SetWindowTheme(box.Handle, "DarkMode_Explorer", null); }
+            catch { }
+        }
+
+        private void BoxTextChanged(object sender, EventArgs e)
+        {
+            if (loading) return;
+
+            InkBox box = sender as InkBox;
+            if (box != null && !updatingState) box.ClearExtras();
+
+            Doc d = (Doc)((RichTextBox)sender).Tag;
+            d.Dirty = true;
+            UpdateTitle(d);
+            if (d == active)
+            {
+                UpdateCounts();
+                UpdateHint();
+                MarkDirty();
+            }
+        }
+
+        private void BoxSelectionChanged(object sender, EventArgs e)
+        {
+            if (updatingState || active == null) return;
+            if (sender != active.Box) return;
+            UpdateToolbarState();
+        }
+
+        private void BoxExtrasChanged(object sender, EventArgs e)
+        {
+            if (active == null || sender != active.Box) return;
+            UpdateCounts();
+        }
+
+        private void BoxMouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                RichTextBox box = (RichTextBox)sender;
+                Doc d = (Doc)box.Tag;
+                if (d != active) Activate(d);
+                box.Focus();
+            }
+        }
+
+        private void Activate(Doc d)
+        {
+            if (d == null) return;
+
+            tabs.SettingsActive = false;
+            settingsPanel.Visible = false;
+
+            if (active != null && active != d) active.Box.Visible = false;
+
+            active = d;
+            d.Box.Visible = true;
+            d.Box.BringToFront();
+            hint.BringToFront();
+
+            int index = docs.IndexOf(d);
+            if (index >= 0)
+            {
+                tabs.Selected = index;
+                tabs.Invalidate();
+            }
+
+            Text = "Inkwell — " + d.Title;
+            statusLeft.Text = d.Dirty ? "Editing…" : "Saved";
+            statusLeft.ForeColor = d.Dirty ? P.Accent : P.Muted;
+
+            UpdateToolbarState();
+            UpdateCounts();
+            UpdateHint();
+            d.Box.Focus();
+        }
+
+        private void NewDoc()
+        {
+            Doc d = CreateDoc(NewId());
+            ApplyInkDefaults(d.Box);
+            UpdateTitle(d);
+            Activate(d);
+            d.Box.Focus();
+            SaveSession();
+            SaveDoc(d);
+        }
+
+        private void CloseDoc(int index)
+        {
+            if (index < 0 || index >= docs.Count) return;
+            Doc d = docs[index];
+
+            if (d.Dirty) SaveDoc(d);
+            docs.RemoveAt(index);
+            tabs.Titles.RemoveAt(index);
+            editorHost.Controls.Remove(d.Box);
+            d.Box.Dispose();
+
+            try { File.Delete(d.FilePath); } catch { }
+
+            if (docs.Count == 0)
+            {
+                Doc nd = CreateDoc(NewId());
+                ApplyInkDefaults(nd.Box);
+                UpdateTitle(nd);
+                Activate(nd);
+                SaveDoc(nd);
+            }
+            else
+            {
+                Activate(docs[Math.Min(index, docs.Count - 1)]);
+            }
+
+            SaveSession();
+            tabs.Invalidate();
+        }
+
+        private void CycleTab(int delta)
+        {
+            if (docs.Count < 2) return;
+            int index = docs.IndexOf(active);
+            int next = ((index + delta) % docs.Count + docs.Count) % docs.Count;
+            Activate(docs[next]);
+        }
+
+        private void UpdateTitle(Doc d)
+        {
+            string title = TitleFrom(d.Box);
+            if (title != d.Title)
+            {
+                d.Title = title;
+                int i = docs.IndexOf(d);
+                if (i >= 0 && i < tabs.Titles.Count) tabs.Titles[i] = title;
+                tabs.Invalidate();
+                if (d == active) Text = "Inkwell — " + title;
+            }
+        }
+
+        private static string TitleFrom(RichTextBox box)
+        {
+            string text = box.Text;
+            int i = 0;
+            while (i < text.Length)
+            {
+                int j = text.IndexOf('\n', i);
+                string line = j < 0 ? text.Substring(i) : text.Substring(i, j - i);
+                line = line.Replace("\r", "").Trim();
+                if (line.Length > 0)
+                {
+                    line = Regex.Replace(line, @"\s+", " ");
+                    if (line.Length > 40) line = line.Substring(0, 40).TrimEnd() + "…";
+                    return line;
+                }
+                if (j < 0) break;
+                i = j + 1;
+            }
+            return "Untitled";
+        }
+
+        // ---------- persistence ----------
+
+        private void LoadSession()
+        {
+            List<string> ids = new List<string>();
+            int activeIndex = 0;
+
+            try
+            {
+                if (File.Exists(sessionPath))
+                {
+                    foreach (string raw in File.ReadAllLines(sessionPath))
+                    {
+                        string line = raw.Trim();
+                        if (line.Length == 0) continue;
+                        if (line.StartsWith("active="))
+                        {
+                            int parsed;
+                            if (int.TryParse(line.Substring(7), out parsed)) activeIndex = parsed;
+                        }
+                        else ids.Add(line);
+                    }
+                }
+            }
+            catch { }
+
+            // migrate a document from the single-tab version
+            string legacy = Path.Combine(dataDir, "document.rtf");
+            if (ids.Count == 0 && File.Exists(legacy))
+            {
+                try
+                {
+                    string id = NewId();
+                    File.Move(legacy, Path.Combine(docsDir, id + ".rtf"));
+                    ids.Add(id);
+                }
+                catch { }
+            }
+
+            foreach (string id in ids)
+            {
+                Doc d = CreateDoc(id);
+                if (File.Exists(d.FilePath))
+                {
+                    LoadInto(d);
+                }
+                else
+                {
+                    ApplyInkDefaults(d.Box);
+                    UpdateTitle(d);
+                    d.Dirty = true;
+                }
+            }
+
+            if (docs.Count == 0)
+            {
+                Doc d = CreateDoc(NewId());
+                ApplyInkDefaults(d.Box);
+                UpdateTitle(d);
+                Activate(d);
+                SaveSession();
+                SaveDoc(d);
+                return;
+            }
+
+            if (activeIndex < 0 || activeIndex >= docs.Count) activeIndex = 0;
+            Activate(docs[activeIndex]);
+        }
+
+        private void LoadInto(Doc d)
+        {
+            try
+            {
+                d.Box.LoadFile(d.FilePath, RichTextBoxStreamType.RichText);
+                d.Box.SelectionStart = d.Box.TextLength;
+                d.Box.SelectionLength = 0;
+            }
+            catch { }
+
+            if (d.Box.TextLength == 0) ApplyInkDefaults(d.Box);
+            d.Dirty = false;
+            UpdateTitle(d);
+        }
+
+        private void ApplyInkDefaults(RichTextBox box)
+        {
+            updatingState = true;
+            try
+            {
+                box.SelectAll();
+                box.SelectionFont = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Point);
+                box.SelectionColor = P.Text;
+                box.SelectionStart = box.TextLength;
+                box.SelectionLength = 0;
+            }
+            finally { updatingState = false; }
+        }
+
+        private void SaveAll(bool quiet)
+        {
+            foreach (Doc d in docs)
+                if (d.Dirty) SaveDoc(d);
+            SaveSession();
+
+            if (!quiet && active != null)
+            {
+                statusLeft.Text = "Saved  " + DateTime.Now.ToString("HH:mm");
+                statusLeft.ForeColor = P.Muted;
+            }
+        }
+
+        private void SaveDoc(Doc d)
+        {
+            try
+            {
+                string tmp = d.FilePath + ".tmp";
+                d.Box.SaveFile(tmp, RichTextBoxStreamType.RichText);
+                if (File.Exists(d.FilePath))
+                {
+                    try { File.Replace(tmp, d.FilePath, null, true); }
+                    catch
+                    {
+                        File.Delete(d.FilePath);
+                        File.Move(tmp, d.FilePath);
+                    }
+                }
+                else File.Move(tmp, d.FilePath);
+
+                d.Dirty = false;
+            }
+            catch
+            {
+                if (d == active)
+                {
+                    statusLeft.Text = "Autosave failed";
+                    statusLeft.ForeColor = Color.FromArgb(255, 120, 120);
+                }
+            }
+        }
+
+        private void SaveSession()
+        {
+            try
+            {
+                List<string> lines = new List<string>();
+                lines.Add("active=" + Math.Max(0, docs.IndexOf(active)));
+                foreach (Doc d in docs) lines.Add(d.Id);
+                File.WriteAllLines(sessionPath, lines.ToArray());
+            }
+            catch { }
+        }
+
+        private void LoadBounds()
+        {
+            try
+            {
+                if (!File.Exists(boundsPath)) return;
+                string[] parts = File.ReadAllText(boundsPath).Split('|');
+                if (parts.Length < 5) return;
+                int x = int.Parse(parts[0]);
+                int y = int.Parse(parts[1]);
+                int w = int.Parse(parts[2]);
+                int h = int.Parse(parts[3]);
+                bool max = parts[4].Trim() == "1";
+
+                Rectangle r = new Rectangle(x, y, w, h);
+                bool visible = false;
+                foreach (Screen s in Screen.AllScreens)
+                    if (s.WorkingArea.IntersectsWith(r)) { visible = true; break; }
+                if (!visible) return;
+
+                StartPosition = FormStartPosition.Manual;
+                Bounds = r;
+                if (max) WindowState = FormWindowState.Maximized;
+            }
+            catch { }
+        }
+
+        private void SaveBounds()
+        {
+            try
+            {
+                Rectangle r = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                string max = WindowState == FormWindowState.Maximized ? "1" : "0";
+                File.WriteAllText(boundsPath, r.X + "|" + r.Y + "|" + r.Width + "|" + r.Height + "|" + max);
+            }
+            catch { }
+        }
+
+        // ---------- editing ----------
+
+        private void FormKeyDown(object sender, KeyEventArgs e)
+        {
+            if (tabs.SettingsActive && e.KeyCode == Keys.Escape && !e.Control && !e.Alt)
+            {
+                if (active != null) Activate(active);
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                return;
+            }
+
+            InkBox box = rtf as InkBox;
+            if (box != null && box.HasExtras && !e.Control && !e.Alt)
+            {
+                if (e.KeyCode == Keys.Escape)
+                {
+                    box.ClearExtras();
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (e.Control && !e.Alt)
+            {
+                if (e.KeyCode == Keys.A && box != null) box.ClearExtras();
+                if (e.KeyCode == Keys.T && !e.Shift) { NewDoc(); e.SuppressKeyPress = true; e.Handled = true; return; }
+                if (e.KeyCode == Keys.W) { CloseDoc(docs.IndexOf(active)); e.SuppressKeyPress = true; e.Handled = true; return; }
+                if (e.KeyCode == Keys.E && !e.Shift) { ExportAs(); e.SuppressKeyPress = true; e.Handled = true; return; }
+                if (e.KeyCode == Keys.Tab)
+                {
+                    CycleTab(e.Shift ? -1 : 1);
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                    return;
+                }
+                if (e.Shift) return;
+                if (e.KeyCode == Keys.B) { ToggleStyle(FontStyle.Bold); e.SuppressKeyPress = true; e.Handled = true; }
+                else if (e.KeyCode == Keys.I) { ToggleStyle(FontStyle.Italic); e.SuppressKeyPress = true; e.Handled = true; }
+                else if (e.KeyCode == Keys.U) { ToggleStyle(FontStyle.Underline); e.SuppressKeyPress = true; e.Handled = true; }
+                else if (e.KeyCode == Keys.S) { SaveAll(true); e.SuppressKeyPress = true; e.Handled = true; }
+            }
+        }
+
+        private void PastePlainOrRich()
+        {
+            if (rtf == null) return;
+            try
+            {
+                if (Clipboard.ContainsData(DataFormats.Rtf)) rtf.Paste();
+                else if (Clipboard.ContainsText()) rtf.Paste(DataFormats.GetFormat(DataFormats.UnicodeText));
+            }
+            catch { }
+        }
+
+        private bool HasFormatTarget()
+        {
+            if (rtf == null) return false;
+            InkBox box = rtf as InkBox;
+            return rtf.SelectionLength > 0 || (box != null && box.HasExtras);
+        }
+
+        private List<int[]> SelectionSpans()
+        {
+            List<int[]> list = new List<int[]>();
+            InkBox box = rtf as InkBox;
+            if (box == null) return list;
+
+            if (box.SelectionLength > 0)
+                list.Add(new int[] { box.SelectionStart, box.SelectionLength });
+            foreach (InkBox.Span s in box.ExtraSpans)
+                list.Add(new int[] { s.Start, s.Length });
+
+            if (list.Count < 2) return list;
+
+            list.Sort(delegate(int[] a, int[] b) { return a[0].CompareTo(b[0]); });
+
+            List<int[]> merged = new List<int[]>();
+            int[] cur = list[0];
+            for (int i = 1; i < list.Count; i++)
+            {
+                int[] next = list[i];
+                if (next[0] <= cur[0] + cur[1])
+                {
+                    int end = Math.Max(cur[0] + cur[1], next[0] + next[1]);
+                    cur = new int[] { cur[0], end - cur[0] };
+                }
+                else
+                {
+                    merged.Add(cur);
+                    cur = next;
+                }
+            }
+            merged.Add(cur);
+            return merged;
+        }
+
+        // Run a formatting operation over every selected span (the normal
+        // selection plus any Ctrl+clicked characters), then put the caret back.
+        private void ForEachSpan(Action body)
+        {
+            InkBox box = rtf as InkBox;
+            if (box == null) return;
+
+            List<int[]> spans = SelectionSpans();
+            if (spans.Count == 0) return;
+
+            int ss = box.SelectionStart;
+            int sl = box.SelectionLength;
+            bool prev = updatingState;
+            updatingState = true;
+            SendMessage(box.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                foreach (int[] span in spans)
+                {
+                    int len = Math.Min(span[1], box.TextLength - span[0]);
+                    if (len <= 0) continue;
+                    box.Select(span[0], len);
+                    body();
+                }
+            }
+            finally
+            {
+                box.Select(ss, sl);
+                SendMessage(box.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                box.Invalidate();
+                updatingState = prev;
+            }
+        }
+
+        private void ToggleStyle(FontStyle style)
+        {
+            if (!HasFormatTarget()) return;
+            Font f = rtf.SelectionFont;
+            bool has = false;
+            if (f != null) has = (f.Style & style) == style;
+            bool add = !has;
+
+            ForEachSpan(delegate
+            {
+                TransformFonts(delegate(Font cur)
+                {
+                    FontStyle s = add ? (cur.Style | style) : (cur.Style & ~style);
+                    return new Font(cur.FontFamily, cur.Size, s, cur.Unit);
+                });
+            });
+
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void SetWeight(int weight)
+        {
+            if (!HasFormatTarget()) return;
+
+            ForEachSpan(delegate
+            {
+                TransformFonts(delegate(Font cur)
+                {
+                    string fam = cur.FontFamily.Name;
+                    string baseFam = fam;
+                    if (baseFam.EndsWith(" Light", StringComparison.OrdinalIgnoreCase))
+                        baseFam = baseFam.Substring(0, baseFam.Length - 6);
+
+                    FontStyle st = cur.Style;
+                    if (weight == 2) st = st | FontStyle.Bold;
+                    else st = st & ~FontStyle.Bold;
+
+                    if (weight == 0 && hasLight && string.Equals(baseFam, "Segoe UI", StringComparison.OrdinalIgnoreCase))
+                        return new Font("Segoe UI Light", cur.Size, st, cur.Unit);
+
+                    try { return new Font(baseFam, cur.Size, st, cur.Unit); }
+                    catch { return new Font("Segoe UI", cur.Size, st, cur.Unit); }
+                });
+            });
+
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        private void ApplyColor(Color c)
+        {
+            if (!HasFormatTarget()) return;
+            InkBox box = (InkBox)rtf;
+            ForEachSpan(delegate { box.SelectionColor = c; });
+            bColor.Image = InkIcon(c);
+            MarkDirty();
+        }
+
+        private void PickCustomColor()
+        {
+            if (!HasFormatTarget()) return;
+            using (ColorDialog dlg = new ColorDialog())
+            {
+                dlg.Color = rtf.SelectionColor;
+                dlg.FullOpen = true;
+                if (dlg.ShowDialog(this) == DialogResult.OK) ApplyColor(dlg.Color);
+            }
+        }
+
+        private void ClearFormatting()
+        {
+            if (!HasFormatTarget()) return;
+            InkBox box = (InkBox)rtf;
+            ForEachSpan(delegate
+            {
+                TransformFonts(delegate(Font cur)
+                {
+                    return new Font("Segoe UI", rtf.Font.Size, FontStyle.Regular, GraphicsUnit.Point);
+                });
+                box.SelectionColor = P.Text;
+            });
+            bColor.Image = InkIcon(P.Text);
+            MarkDirty();
+            UpdateToolbarState();
+        }
+
+        // ---------- exporting ----------
+
+        private void ExportAs()
+        {
+            if (active == null) return;
+
+            using (SaveFileDialog dlg = new SaveFileDialog())
+            {
+                dlg.Title = "Export a copy";
+                dlg.FileName = SafeName(active.Title);
+                dlg.Filter =
+                    "Inkwell document (*.inkwell)|*.inkwell|" +
+                    "Rich Text (*.rtf)|*.rtf|" +
+                    "Web page (*.html)|*.html|" +
+                    "Plain text (*.txt)|*.txt|" +
+                    "Markdown (*.md)|*.md";
+                dlg.FilterIndex = 1;
+                dlg.AddExtension = true;
+                dlg.OverwritePrompt = true;
+                dlg.RestoreDirectory = true;
+
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                try
+                {
+                    string ext = Path.GetExtension(dlg.FileName).ToLowerInvariant();
+                    UTF8Encoding utf8 = new UTF8Encoding(false);
+
+                    if (ext == ".rtf" || ext == ".inkwell")
+                    {
+                        active.Box.SaveFile(dlg.FileName, RichTextBoxStreamType.RichText);
+                    }
+                    else if (ext == ".html" || ext == ".htm")
+                    {
+                        File.WriteAllText(dlg.FileName, BuildHtml(active.Box, active.Title), utf8);
+                    }
+                    else if (ext == ".md" || ext == ".markdown")
+                    {
+                        File.WriteAllText(dlg.FileName, BuildMarkdown(active.Box), utf8);
+                    }
+                    else
+                    {
+                        string plain = active.Box.Text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                        File.WriteAllText(dlg.FileName, plain, utf8);
+                    }
+
+                    statusLeft.Text = "Exported  " + Path.GetFileName(dlg.FileName);
+                    statusLeft.ForeColor = P.Muted;
+                }
+                catch (Exception ex)
+                {
+                    statusLeft.Text = "Export failed: " + ex.Message;
+                    statusLeft.ForeColor = Color.FromArgb(255, 120, 120);
+                }
+            }
+        }
+
+        private static string SafeName(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return "Untitled";
+            StringBuilder sb = new StringBuilder();
+            char[] bad = Path.GetInvalidFileNameChars();
+            foreach (char ch in title)
+            {
+                bool ok = true;
+                foreach (char b in bad) if (ch == b) { ok = false; break; }
+                sb.Append(ok ? ch : ' ');
+            }
+            string name = sb.ToString().Trim().TrimEnd('.');
+            if (name.Length == 0) name = "Untitled";
+            if (name.Length > 60) name = name.Substring(0, 60).TrimEnd();
+            return name;
+        }
+
+        private string BuildHtml(RichTextBox box, string title)
+        {
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("<!doctype html>");
+            sb.AppendLine("<html><head><meta charset=\"utf-8\">");
+            sb.Append("<title>").Append(HtmlEscape(title)).AppendLine("</title>");
+            sb.AppendLine("<style>");
+            sb.AppendLine("  body { background: #" + P.Hex(P.Bg) + "; color: #" + P.Hex(P.Text) + ";");
+            sb.AppendLine("    font-family: 'Segoe UI', system-ui, sans-serif; font-size: 12pt;");
+            sb.AppendLine("    line-height: 1.5; max-width: 900px; margin: 0 auto; padding: 48px 32px; }");
+            sb.AppendLine("  .line { white-space: pre-wrap; min-height: 1.5em; }");
+            sb.AppendLine("  .bullet { display: inline-block; width: 1.2em; opacity: .65; }");
+            sb.AppendLine("</style></head><body>");
+
+            AppendHtmlLines(sb, box);
+            sb.AppendLine("</body></html>");
+            return sb.ToString();
+        }
+
+        private void AppendHtmlLines(StringBuilder sb, RichTextBox box)
+        {
+            string text = box.Text;
+            int start = 0;
+            int saveStart = box.SelectionStart;
+            int saveLen = box.SelectionLength;
+            bool prev = updatingState;
+
+            updatingState = true;
+            SendMessage(box.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                while (true)
+                {
+                    int nl = text.IndexOf('\n', start);
+                    int end = nl < 0 ? text.Length : nl;
+                    int contentEnd = end;
+                    if (contentEnd > start && text[contentEnd - 1] == '\r') contentEnd--;
+
+                    if (text.Length > 0)
+                        box.Select(Math.Min(start, text.Length - 1), 0);
+
+                    string style = "text-align:" + AlignCss(box.SelectionAlignment) + ";";
+                    int indent = box.SelectionIndent;
+                    int right = box.SelectionRightIndent;
+                    bool bullet = box.SelectionBullet;
+                    if (indent > 0) style += " margin-left:" + indent + "px;";
+                    if (right > 0) style += " margin-right:" + right + "px;";
+                    if (bullet) style += " padding-left:18px;";
+
+                    sb.Append("<div class=\"line\" style=\"").Append(style).Append("\">");
+                    if (contentEnd <= start)
+                    {
+                        sb.Append("&nbsp;");
+                    }
+                    else
+                    {
+                        if (bullet) sb.Append("<span class=\"bullet\">•</span>");
+                        AppendHtmlRuns(sb, box, text, start, contentEnd);
+                    }
+                    sb.AppendLine("</div>");
+
+                    if (nl < 0) break;
+                    start = nl + 1;
+                }
+            }
+            finally
+            {
+                box.Select(saveStart, Math.Min(saveLen, Math.Max(0, box.TextLength - saveStart)));
+                SendMessage(box.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                box.Invalidate();
+                updatingState = prev;
+            }
+        }
+
+        private void AppendHtmlRuns(StringBuilder sb, RichTextBox box, string text, int start, int end)
+        {
+            int i = start;
+            while (i < end)
+            {
+                box.Select(i, 1);
+                Font f = box.SelectionFont;
+                Color fg = box.SelectionColor;
+                Color bg = box.SelectionBackColor;
+
+                int j = i + 1;
+                while (j < end)
+                {
+                    box.Select(j, 1);
+                    if (!SameRun(f, fg, bg, box.SelectionFont, box.SelectionColor, box.SelectionBackColor))
+                        break;
+                    j++;
+                }
+
+                string css = HtmlRunCss(box, f, fg, bg);
+                string chunk = HtmlEscape(text.Substring(i, j - i));
+                if (css.Length == 0) sb.Append(chunk);
+                else sb.Append("<span style=\"").Append(css).Append("\">").Append(chunk).Append("</span>");
+
+                i = j;
+            }
+        }
+
+        private static bool SameRun(Font a, Color af, Color ab, Font b, Color bf, Color bb)
+        {
+            if (a == null || b == null) return a == b;
+            return string.Equals(a.FontFamily.Name, b.FontFamily.Name, StringComparison.OrdinalIgnoreCase)
+                && Math.Abs(a.Size - b.Size) < 0.05f
+                && a.Style == b.Style
+                && af.ToArgb() == bf.ToArgb()
+                && ab.ToArgb() == bb.ToArgb();
+        }
+
+        private static string HtmlRunCss(RichTextBox box, Font f, Color fg, Color bg)
+        {
+            StringBuilder css = new StringBuilder();
+
+            if (f != null)
+            {
+                if (!string.Equals(f.FontFamily.Name, "Segoe UI", StringComparison.OrdinalIgnoreCase))
+                {
+                    css.Append("font-family:'")
+                        .Append(f.FontFamily.Name.Replace("'", "\\'"))
+                        .Append("';");
+                }
+
+                if (Math.Abs(f.Size - 12f) > 0.1f)
+                {
+                    css.Append("font-size:")
+                        .Append(f.Size.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))
+                        .Append("pt;");
+                }
+
+                if ((f.Style & FontStyle.Bold) == FontStyle.Bold) css.Append("font-weight:600;");
+                if ((f.Style & FontStyle.Italic) == FontStyle.Italic) css.Append("font-style:italic;");
+
+                string deco = "";
+                if ((f.Style & FontStyle.Underline) == FontStyle.Underline) deco += "underline ";
+                if ((f.Style & FontStyle.Strikeout) == FontStyle.Strikeout) deco += "line-through ";
+                if (deco.Length > 0) css.Append("text-decoration:").Append(deco.Trim()).Append(';');
+            }
+
+            if (fg.A != 0 && fg.ToArgb() != P.Text.ToArgb())
+                css.Append("color:#").Append(P.Hex(fg)).Append(';');
+
+            if (bg.A != 0 && bg.ToArgb() != box.BackColor.ToArgb())
+                css.Append("background-color:#").Append(P.Hex(bg)).Append(';');
+
+            return css.ToString();
+        }
+
+        private string BuildMarkdown(RichTextBox box)
+        {
+            StringBuilder sb = new StringBuilder();
+            string text = box.Text;
+            int start = 0;
+            int saveStart = box.SelectionStart;
+            int saveLen = box.SelectionLength;
+            bool prev = updatingState;
+
+            updatingState = true;
+            SendMessage(box.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            try
+            {
+                while (true)
+                {
+                    int nl = text.IndexOf('\n', start);
+                    int end = nl < 0 ? text.Length : nl;
+                    int contentEnd = end;
+                    if (contentEnd > start && text[contentEnd - 1] == '\r') contentEnd--;
+
+                    if (text.Length > 0)
+                        box.Select(Math.Min(start, text.Length - 1), 0);
+
+                    bool bullet = box.SelectionBullet;
+                    if (bullet) sb.Append("- ");
+                    if (contentEnd > start) AppendMarkdownRuns(sb, box, text, start, contentEnd);
+                    sb.AppendLine("  ");
+
+                    if (nl < 0) break;
+                    start = nl + 1;
+                }
+            }
+            finally
+            {
+                box.Select(saveStart, Math.Min(saveLen, Math.Max(0, box.TextLength - saveStart)));
+                SendMessage(box.Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero);
+                box.Invalidate();
+                updatingState = prev;
+            }
+
+            return sb.ToString();
+        }
+
+        private void AppendMarkdownRuns(StringBuilder sb, RichTextBox box, string text, int start, int end)
+        {
+            int i = start;
+            while (i < end)
+            {
+                box.Select(i, 1);
+                Font f = box.SelectionFont;
+                Color fg = box.SelectionColor;
+                Color bg = box.SelectionBackColor;
+
+                int j = i + 1;
+                while (j < end)
+                {
+                    box.Select(j, 1);
+                    if (!SameRun(f, fg, bg, box.SelectionFont, box.SelectionColor, box.SelectionBackColor))
+                        break;
+                    j++;
+                }
+
+                List<string> opens = new List<string>();
+                List<string> closes = new List<string>();
+
+                if (fg.A != 0 && fg.ToArgb() != P.Text.ToArgb())
+                {
+                    opens.Add("<span style=\"color:#" + P.Hex(fg) + "\">");
+                    closes.Insert(0, "</span>");
+                }
+                if (bg.A != 0 && bg.ToArgb() != box.BackColor.ToArgb())
+                {
+                    opens.Add("<mark style=\"background-color:#" + P.Hex(bg) + "\">");
+                    closes.Insert(0, "</mark>");
+                }
+
+                if (f != null)
+                {
+                    if ((f.Style & FontStyle.Bold) == FontStyle.Bold)
+                    {
+                        opens.Add("**");
+                        closes.Insert(0, "**");
+                    }
+                    if ((f.Style & FontStyle.Italic) == FontStyle.Italic)
+                    {
+                        opens.Add("*");
+                        closes.Insert(0, "*");
+                    }
+                    if ((f.Style & FontStyle.Underline) == FontStyle.Underline)
+                    {
+                        opens.Add("<u>");
+                        closes.Insert(0, "</u>");
+                    }
+                    if ((f.Style & FontStyle.Strikeout) == FontStyle.Strikeout)
+                    {
+                        opens.Add("~~");
+                        closes.Insert(0, "~~");
+                    }
+                }
+
+                foreach (string s in opens) sb.Append(s);
+                sb.Append(MarkdownEscape(text.Substring(i, j - i)));
+                foreach (string s in closes) sb.Append(s);
+
+                i = j;
+            }
+        }
+
+        private static string AlignCss(HorizontalAlignment a)
+        {
+            if (a == HorizontalAlignment.Center) return "center";
+            if (a == HorizontalAlignment.Right) return "right";
+            return "left";
+        }
+
+        private static string HtmlEscape(string s)
+        {
+            return s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+        }
+
+        private static string MarkdownEscape(string s)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (char ch in s)
+            {
+                if (ch == '\\' || ch == '*' || ch == '_' || ch == '`' || ch == '[' || ch == ']')
+                    sb.Append('\\');
+                else if (ch == '<') { sb.Append("&lt;"); continue; }
+                else if (ch == '>') { sb.Append("&gt;"); continue; }
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        private void TransformFonts(Func<Font, Font> transform)
+        {
+            int start = rtf.SelectionStart;
+            int len = rtf.SelectionLength;
+            if (len <= 0) return;
+
+            bool prev = updatingState;
+            updatingState = true;
+            try
+            {
+                if (len > 20000)
+                {
+                    Font cur = rtf.SelectionFont;
+                    Font nf;
+                    if (cur == null) nf = transform(rtf.Font);
+                    else { nf = transform(cur); cur.Dispose(); }
+                    rtf.SelectionFont = nf;
+                    nf.Dispose();
+                    rtf.Select(start, len);
+                    return;
+                }
+
+                int pos = start;
+                int end = start + len;
+                while (pos < end)
+                {
+                    Font cur = CharFont(pos);
+                    if (cur == null) { pos++; continue; }
+
+                    int runEnd = pos + 1;
+                    while (runEnd < end)
+                    {
+                        Font nxt = CharFont(runEnd);
+                        bool same = nxt != null && SameFont(cur, nxt);
+                        if (nxt != null) nxt.Dispose();
+                        if (!same) break;
+                        runEnd++;
+                    }
+
+                    rtf.Select(pos, runEnd - pos);
+                    Font nf = transform(cur);
+                    rtf.SelectionFont = nf;
+                    nf.Dispose();
+                    cur.Dispose();
+                    pos = runEnd;
+                }
+
+                rtf.Select(start, len);
+            }
+            finally
+            {
+                updatingState = prev;
+            }
+        }
+
+        private Font CharFont(int index)
+        {
+            rtf.Select(index, 1);
+            return rtf.SelectionFont;
+        }
+
+        private static bool SameFont(Font a, Font b)
+        {
+            return string.Equals(a.FontFamily.Name, b.FontFamily.Name, StringComparison.OrdinalIgnoreCase)
+                && a.Size == b.Size
+                && a.Style == b.Style
+                && a.Unit == b.Unit;
+        }
+
+        private void MarkDirty()
+        {
+            if (active != null) active.Dirty = true;
+            statusLeft.Text = "Editing…";
+            statusLeft.ForeColor = P.Accent;
+            saveTimer.Stop();
+            saveTimer.Start();
+        }
+
+        private void UpdateHint()
+        {
+            hint.Visible = rtf != null && rtf.TextLength == 0;
+        }
+
+        private void UpdateCounts()
+        {
+            if (rtf == null) { statusRight.Text = ""; return; }
+            string t = rtf.Text;
+            int words = t.Length == 0 ? 0 : Regex.Matches(t, @"[^\s]+").Count;
+
+            InkBox box = rtf as InkBox;
+            string picked = "";
+            if (box != null && box.HasExtras)
+            {
+                int n = box.ExtraCharCount;
+                picked = n + (n == 1 ? " character picked  ·  " : " characters picked  ·  ");
+            }
+
+            statusRight.Text = picked
+                + words.ToString("N0") + (words == 1 ? " word" : " words")
+                + "  ·  " + t.Length.ToString("N0") + " characters";
+        }
+
+        // Toolbar text-colour icon: a plain letter A with the current colour
+        // as a clean underline. The letter itself stays monochrome.
+        private static Image InkIcon(Color c)
+        {
+            Bitmap bmp = new Bitmap(16, 16);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                using (Font f = new Font("Segoe UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (StringFormat sf = new StringFormat())
+                using (SolidBrush br = new SolidBrush(P.Text))
+                {
+                    sf.Alignment = StringAlignment.Center;
+                    sf.LineAlignment = StringAlignment.Center;
+                    g.DrawString("A", f, br, new RectangleF(0, -2, 16, 12), sf);
+                }
+
+                using (Pen bar = new Pen(P.Text, 2.2f))
+                {
+                    bar.StartCap = LineCap.Round;
+                    bar.EndCap = LineCap.Round;
+                    g.DrawLine(bar, 3, 14, 13, 14);
+                }
+            }
+            return bmp;
+        }
+
+        private static Image Swatch(Color c)
+        {
+            Bitmap bmp = new Bitmap(16, 16);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                using (GraphicsPath p = RoundRect(new Rectangle(1, 1, 13, 13), 4f))
+                {
+                    using (SolidBrush br = new SolidBrush(c)) g.FillPath(br, p);
+                    using (Pen pen = new Pen(Color.FromArgb(80, 255, 255, 255))) g.DrawPath(pen, p);
+                }
+            }
+            return bmp;
+        }
+
+        private static GraphicsPath RoundRect(Rectangle r, float radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = radius * 2f;
+            path.AddArc(r.X, r.Y, d, d, 180f, 90f);
+            path.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyDarkChrome();
+        }
+
+        private void ApplyDarkChrome()
+        {
+            try
+            {
+                int on = P.Bg.GetBrightness() < 0.5f ? 1 : 0;
+                DwmSetWindowAttribute(Handle, 20, ref on, sizeof(int));
+                int caption = ColorTranslator.ToWin32(P.Bg);
+                DwmSetWindowAttribute(Handle, 35, ref caption, sizeof(int));
+                int textColor = ColorTranslator.ToWin32(P.Text);
+                DwmSetWindowAttribute(Handle, 36, ref textColor, sizeof(int));
+                int border = ColorTranslator.ToWin32(P.Border);
+                DwmSetWindowAttribute(Handle, 34, ref border, sizeof(int));
+            }
+            catch { }
+        }
+    }
+
+    // File associations and shortcuts, shared by the Settings button and the
+    // installer/uninstaller command-line modes.
+    internal static class Associations
+    {
+        [DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+        private const int SHCNE_ASSOCCHANGED = 0x08000000;
+
+        private static readonly string[] TextExts =
+            new string[] { ".txt", ".md", ".markdown", ".log", ".ini", ".csv" };
+
+        public static string Register(string exe)
+        {
+            try
+            {
+                using (RegistryKey classes = Registry.CurrentUser.CreateSubKey(@"Software\Classes"))
+                {
+                    RegisterProgId(classes, "Inkwell.Text", "Text Document", exe);
+                    RegisterProgId(classes, "Inkwell.Document", "Inkwell Document", exe);
+
+                    foreach (string ext in TextExts)
+                    {
+                        using (RegistryKey k = classes.CreateSubKey(ext + @"\OpenWithProgids"))
+                            k.SetValue("Inkwell.Text", new byte[0], RegistryValueKind.Binary);
+                    }
+
+                    using (RegistryKey ink = classes.CreateSubKey(".inkwell"))
+                    {
+                        ink.SetValue("", "Inkwell.Document");
+                        using (RegistryKey ow = ink.CreateSubKey("OpenWithProgids"))
+                            ow.SetValue("Inkwell.Document", new byte[0], RegistryValueKind.Binary);
+                    }
+
+                    using (RegistryKey rtf = classes.CreateSubKey(@".rtf\OpenWithProgids"))
+                        rtf.SetValue("Inkwell.Document", new byte[0], RegistryValueKind.Binary);
+
+                    using (RegistryKey app = classes.CreateSubKey(@"Applications\Inkwell.exe"))
+                    {
+                        app.SetValue("FriendlyAppName", "Inkwell");
+                        using (RegistryKey icon = app.CreateSubKey("DefaultIcon"))
+                            icon.SetValue("", exe + ",0");
+                        using (RegistryKey cmd = app.CreateSubKey(@"shell\open\command"))
+                            cmd.SetValue("", "\"" + exe + "\" \"%1\"");
+                    }
+                }
+
+                using (RegistryKey cap = Registry.CurrentUser.CreateSubKey(@"Software\Inkwell\Capabilities"))
+                {
+                    cap.SetValue("ApplicationName", "Inkwell");
+                    cap.SetValue("ApplicationDescription", "A dark, simple text editor");
+                    cap.SetValue("ApplicationIcon", exe + ",0");
+
+                    using (RegistryKey fa = cap.CreateSubKey("FileAssociations"))
+                    {
+                        foreach (string ext in TextExts)
+                            fa.SetValue(ext, "Inkwell.Text");
+                        fa.SetValue(".inkwell", "Inkwell.Document");
+                    }
+                }
+
+                using (RegistryKey ra = Registry.CurrentUser.CreateSubKey(@"Software\RegisteredApplications"))
+                    ra.SetValue("Inkwell", @"Software\Inkwell\Capabilities");
+
+                SHChangeNotify(SHCNE_ASSOCCHANGED, 0, IntPtr.Zero, IntPtr.Zero);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex.Message;
+            }
+        }
+
+        public static void Remove(string exe)
+        {
+            try
+            {
+                using (RegistryKey classes = Registry.CurrentUser.OpenSubKey(@"Software\Classes", true))
+                {
+                    if (classes != null)
+                    {
+                        DeleteTree(classes, "Inkwell.Text");
+                        DeleteTree(classes, "Inkwell.Document");
+                        DeleteTree(classes, @"Applications\Inkwell.exe");
+
+                        foreach (string ext in TextExts)
+                        {
+                            using (RegistryKey k = classes.OpenSubKey(ext + @"\OpenWithProgids", true))
+                                if (k != null) k.DeleteValue("Inkwell.Text", false);
+                        }
+
+                        using (RegistryKey ink = classes.OpenSubKey(".inkwell", true))
+                        {
+                            if (ink != null)
+                            {
+                                string def = ink.GetValue("") as string;
+                                if (string.Equals(def, "Inkwell.Document", StringComparison.OrdinalIgnoreCase))
+                                    ink.DeleteValue("", false);
+
+                                using (RegistryKey ow = ink.OpenSubKey("OpenWithProgids", true))
+                                    if (ow != null) ow.DeleteValue("Inkwell.Document", false);
+                            }
+                        }
+
+                        using (RegistryKey rtf = classes.OpenSubKey(@".rtf\OpenWithProgids", true))
+                            if (rtf != null) rtf.DeleteValue("Inkwell.Document", false);
+                    }
+                }
+
+                DeleteTree(Registry.CurrentUser, @"Software\Inkwell");
+                DeleteValue(Registry.CurrentUser, @"Software\RegisteredApplications", "Inkwell");
+                DeleteTree(Registry.CurrentUser,
+                    @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Inkwell");
+                DeleteTree(Registry.CurrentUser,
+                    @"Software\Microsoft\Windows\CurrentVersion\App Paths\Inkwell.exe");
+
+                string[] allExts = new string[]
+                {
+                    ".txt", ".md", ".markdown", ".log", ".ini", ".csv", ".inkwell", ".rtf"
+                };
+
+                foreach (string ext in allExts)
+                {
+                    using (RegistryKey fe = Registry.CurrentUser.OpenSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\" + ext, true))
+                    {
+                        if (fe == null) continue;
+
+                        string prog = null;
+                        using (RegistryKey uc = fe.OpenSubKey("UserChoice"))
+                            if (uc != null) prog = uc.GetValue("ProgId") as string;
+
+                        if (prog != null && prog.StartsWith("Inkwell.", StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { fe.DeleteSubKeyTree("UserChoice"); } catch { }
+                        }
+                    }
+                }
+
+                RemoveShortcuts(exe);
+                SHChangeNotify(SHCNE_ASSOCCHANGED, 0, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
+        }
+
+        public static void RemoveShortcuts(string exe)
+        {
+            try
+            {
+                List<string> dirs = new List<string>();
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory));
+                dirs.Add(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms));
+                dirs.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
+
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                if (shellType == null) return;
+                object shell = Activator.CreateInstance(shellType);
+
+                foreach (string dir in dirs)
+                {
+                    if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+
+                    string[] files;
+                    try { files = Directory.GetFiles(dir, "*.lnk", SearchOption.AllDirectories); }
+                    catch { continue; }
+
+                    foreach (string lnk in files)
+                    {
+                        try
+                        {
+                            object sc = shellType.InvokeMember("CreateShortcut",
+                                BindingFlags.InvokeMethod, null, shell, new object[] { lnk });
+                            Type sct = sc.GetType();
+                            string target = sct.InvokeMember("TargetPath",
+                                BindingFlags.GetProperty, null, sc, null) as string;
+
+                            if (string.Equals(target, exe, StringComparison.OrdinalIgnoreCase))
+                                File.Delete(lnk);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void RegisterProgId(RegistryKey classes, string name, string label, string exe)
+        {
+            using (RegistryKey prog = classes.CreateSubKey(name))
+            {
+                prog.SetValue("", label);
+
+                using (RegistryKey icon = prog.CreateSubKey("DefaultIcon"))
+                    icon.SetValue("", exe + ",0");
+
+                using (RegistryKey cmd = prog.CreateSubKey(@"shell\open\command"))
+                    cmd.SetValue("", "\"" + exe + "\" \"%1\"");
+            }
+        }
+
+        private static void DeleteTree(RegistryKey root, string path)
+        {
+            try { root.DeleteSubKeyTree(path, false); } catch { }
+        }
+
+        private static void DeleteValue(RegistryKey root, string path, string name)
+        {
+            try
+            {
+                using (RegistryKey k = root.OpenSubKey(path, true))
+                    if (k != null) k.DeleteValue(name, false);
+            }
+            catch { }
+        }
+    }
+
+    internal static class Program
+    {
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string cls, string title);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr h, int cmd);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr h);
+
+        [STAThread]
+        private static void Main(string[] args)
+        {
+            if (args.Length > 0)
+            {
+                string command = args[0].Trim().ToLowerInvariant();
+                if (command == "--register")
+                {
+                    string error = Associations.Register(Application.ExecutablePath);
+                    if (error != null) LogError(new Exception("Registration failed: " + error));
+                    Environment.ExitCode = error == null ? 0 : 1;
+                    return;
+                }
+                if (command == "--uninstall")
+                {
+                    RunUninstall();
+                    return;
+                }
+            }
+
+            bool created = false;
+            Mutex mutex = new Mutex(true, "Inkwell.SingleInstance", out created);
+
+            if (!created)
+            {
+                string message = args.Length > 0 ? args[0] : "__show__";
+                if (SendToExisting(message)) return;
+
+                IntPtr hwnd = FindWindow(null, "Inkwell");
+                if (hwnd == IntPtr.Zero) hwnd = FindWindow(null, "Inkwell — Untitled");
+                if (hwnd != IntPtr.Zero)
+                {
+                    ShowWindow(hwnd, 9);
+                    SetForegroundWindow(hwnd);
+                }
+                return;
+            }
+
+            try
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += delegate(object s, System.Threading.ThreadExceptionEventArgs e)
+                {
+                    LogError(e.Exception);
+                };
+
+                EditorForm form = new EditorForm();
+                if (args.Length > 0) form.OpenPathLater(args[0]);
+                Application.Run(form);
+            }
+            finally
+            {
+                mutex.ReleaseMutex();
+                mutex.Dispose();
+            }
+        }
+
+        private static void RunUninstall()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+
+            DialogResult answer = MessageBox.Show(
+                "Remove Inkwell from this computer?\n\n" +
+                "Your notes stay safely in %APPDATA%\\Inkwell.",
+                "Uninstall Inkwell", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+
+            if (answer != DialogResult.Yes) return;
+
+            string exe = Application.ExecutablePath;
+
+            try
+            {
+                int self = Process.GetCurrentProcess().Id;
+                foreach (Process p in Process.GetProcessesByName("Inkwell"))
+                {
+                    if (p.Id == self) continue;
+                    try
+                    {
+                        p.CloseMainWindow();
+                        if (!p.WaitForExit(2500)) p.Kill();
+                    }
+                    catch { }
+                }
+
+                Associations.Remove(exe);
+
+                string dir = Path.GetDirectoryName(exe);
+                string name = Path.GetFileName(exe);
+
+                try
+                {
+                    foreach (string f in Directory.GetFiles(dir, name + "*"))
+                    {
+                        if (string.Equals(f, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                        try { File.Delete(f); } catch { }
+                    }
+                }
+                catch { }
+
+                string localPrograms = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs");
+                string defaultDir = Path.Combine(localPrograms, "Inkwell");
+                bool owned = string.Equals(
+                    dir.TrimEnd(Path.DirectorySeparatorChar), defaultDir,
+                    StringComparison.OrdinalIgnoreCase);
+
+                string command;
+                if (owned)
+                {
+                    // Try twice, after a short pause, in case a scanner or the
+                    // shell still has the exe open for a second.
+                    command = "/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"" + dir + "\" 2>nul" +
+                        " & ping -n 4 127.0.0.1 >nul & rmdir /s /q \"" + dir + "\" 2>nul";
+                }
+                else
+                {
+                    command = "/c ping -n 4 127.0.0.1 >nul & del /q \"" + exe + "\"";
+                }
+
+                MessageBox.Show(
+                    "Inkwell has been removed.\n\nYour notes are still in:\n" +
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Inkwell"),
+                    "Inkwell", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+                // Schedule the delete only after the message box closes, so the
+                // running exe is not still holding its folder open.
+                ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", command);
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                // Do not start cmd inside the folder we are deleting.
+                psi.WorkingDirectory = Path.GetTempPath();
+                Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Could not remove Inkwell completely:\n" + ex.Message,
+                    "Inkwell", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        // Ask the already-running copy to show itself or open a file.
+        private static bool SendToExisting(string message)
+        {
+            try
+            {
+                using (NamedPipeClientStream pipe = new NamedPipeClientStream(
+                    ".", "Inkwell.Open." + Environment.UserName, PipeDirection.Out))
+                {
+                    pipe.Connect(1500);
+                    using (StreamWriter w = new StreamWriter(pipe))
+                    {
+                        w.WriteLine(message);
+                        w.Flush();
+                    }
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // Never show the raw WinForms crash dialog: keep the editor alive and
+        // leave a log the next time something unexpected happens.
+        private static void LogError(Exception ex)
+        {
+            try
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Inkwell");
+                Directory.CreateDirectory(dir);
+                File.AppendAllText(Path.Combine(dir, "error.log"),
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + ex + Environment.NewLine);
+            }
+            catch { }
+        }
+    }
+}
