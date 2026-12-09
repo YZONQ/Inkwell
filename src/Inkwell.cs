@@ -81,6 +81,15 @@ namespace Inkwell
         // Rebuild the whole dark (or light) palette around three user colours.
         public static void SetTheme(Color background, Color accent, Color text)
         {
+            // Keep the text readable even if the chosen pair is low-contrast
+            // (for example white text left over from the dark theme).
+            if (Math.Abs(background.GetBrightness() - text.GetBrightness()) < 0.35f)
+            {
+                text = background.GetBrightness() < 0.5f
+                    ? Color.FromArgb(232, 232, 240)
+                    : Color.FromArgb(24, 24, 28);
+            }
+
             Bg = background;
             Accent = accent;
             Text = text;
@@ -1599,8 +1608,23 @@ namespace Inkwell
         private const int WM_CHAR = 0x0102;
         private const int EM_GETSCROLLPOS = 0x04DD;
         private const int EM_SETSCROLLPOS = 0x04DE;
+        private const int EM_SETMARGINS = 0x00D3;
+        private const int EC_RIGHTMARGIN = 0x0002;
+        private const int SB_VERT = 1;
         private const int MK_LBUTTON = 0x0001;
         private const int MK_CONTROL = 0x0008;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SCROLLINFO
+        {
+            public uint cbSize;
+            public uint fMask;
+            public int nMin;
+            public int nMax;
+            public uint nPage;
+            public int nPos;
+            public int nTrackPos;
+        }
 
         private const int EM_SETOPTIONS = 0x044D;
         private const int ECOOP_AND = 0x0003;
@@ -1608,6 +1632,12 @@ namespace Inkwell
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetScrollInfo(IntPtr hWnd, int bar, ref SCROLLINFO info);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowScrollBar(IntPtr hWnd, int bar, bool show);
 
         [DllImport("user32.dll")]
         private static extern IntPtr SetCapture(IntPtr hWnd);
@@ -1633,6 +1663,9 @@ namespace Inkwell
 
         private double wheelTargetPx;
         private bool wheelAnimating;
+        private bool sbHover;
+        private bool sbDrag;
+        private int sbDragOffset;
         private readonly System.Windows.Forms.Timer wheelTimer = new System.Windows.Forms.Timer();
 
         public InkBox()
@@ -1680,6 +1713,111 @@ namespace Inkwell
         {
             if (!IsHandleCreated) return;
             SetScrollY(0);
+        }
+
+        private Rectangle ScrollbarZone()
+        {
+            return new Rectangle(Math.Max(0, Width - 16), 0, 16, Height);
+        }
+
+        private bool GetScroll(out SCROLLINFO info)
+        {
+            info = new SCROLLINFO();
+            info.cbSize = (uint)Marshal.SizeOf(typeof(SCROLLINFO));
+            info.fMask = 7; // range, page, position
+            return GetScrollInfo(Handle, SB_VERT, ref info) && info.nMax > 0;
+        }
+
+        private Rectangle ThumbRect(SCROLLINFO info)
+        {
+            int h = Height;
+            double total = info.nMax + (double)info.nPage;
+            if (h <= 0 || total <= 0) return Rectangle.Empty;
+
+            int thumbH = (int)Math.Round(h * info.nPage / total);
+            thumbH = Math.Max(28, Math.Min(h - 8, thumbH));
+
+            int travel = h - thumbH - 8;
+            double frac = info.nMax <= 0 ? 0 : (double)info.nPos / info.nMax;
+            frac = Math.Max(0, Math.Min(1, frac));
+
+            return new Rectangle(Width - 10, 4 + (int)Math.Round(travel * frac), 6, thumbH);
+        }
+
+        private static GraphicsPath RoundRectPath(Rectangle r, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            rad = Math.Max(1f, Math.Min(rad, Math.Min(r.Width, r.Height) / 2f));
+            p.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
+            p.AddArc(r.Right - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
+            p.AddArc(r.Right - rad * 2, r.Bottom - rad * 2, rad * 2, rad * 2, 0, 90);
+            p.AddArc(r.X, r.Bottom - rad * 2, rad * 2, rad * 2, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        private void PaintScrollbar()
+        {
+            try
+            {
+                SCROLLINFO info;
+                if (!GetScroll(out info)) return;
+
+                Rectangle t = ThumbRect(info);
+                if (t.IsEmpty) return;
+
+                using (Graphics g = Graphics.FromHwnd(Handle))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+
+                    using (SolidBrush track = new SolidBrush(Color.FromArgb(30, P.Text)))
+                        g.FillRectangle(track, Width - 8, 4, 2, Height - 8);
+
+                    Color c = sbDrag ? P.Accent : (sbHover ? P.Muted : Color.FromArgb(150, P.Muted));
+                    using (GraphicsPath path = RoundRectPath(t, 3f))
+                    using (SolidBrush b = new SolidBrush(c))
+                        g.FillPath(b, path);
+                }
+            }
+            catch { }
+        }
+
+        private void ScrollbarDown(int y)
+        {
+            SCROLLINFO info;
+            if (!GetScroll(out info)) return;
+
+            Rectangle t = ThumbRect(info);
+            if (t.Contains(new Point(Width - 10, y)))
+            {
+                sbDragOffset = y - t.Top;
+            }
+            else
+            {
+                int travel = Height - t.Height - 8;
+                double frac = travel <= 0 ? 0 : (double)(y - 4 - t.Height / 2) / travel;
+                frac = Math.Max(0, Math.Min(1, frac));
+                SetScrollY((int)Math.Round(frac * info.nMax));
+                sbDragOffset = t.Height / 2;
+            }
+
+            sbDrag = true;
+            SetCapture(Handle);
+            Invalidate();
+        }
+
+        private void ScrollbarMove(int y)
+        {
+            SCROLLINFO info;
+            if (!GetScroll(out info)) return;
+
+            Rectangle t = ThumbRect(info);
+            int travel = Height - t.Height - 8;
+            int top = Math.Max(4, Math.Min(4 + travel, y - sbDragOffset));
+            double frac = travel <= 0 ? 0 : (double)(top - 4) / travel;
+
+            SetScrollY((int)Math.Round(frac * info.nMax));
+            Invalidate();
         }
 
         private void StepWheelScroll()
@@ -1753,6 +1891,22 @@ namespace Inkwell
             // exactly the characters the pointer moves over.
             SendMessage(Handle, EM_SETOPTIONS, (IntPtr)ECOOP_AND,
                 (IntPtr)(~ECO_AUTOWORDSELECTION));
+
+            // Hide the stock scrollbar; a slim overlay one is painted instead.
+            ShowScrollBar(Handle, SB_VERT, false);
+            SendMessage(Handle, EM_SETMARGINS, (IntPtr)EC_RIGHTMARGIN, (IntPtr)(180 << 16));
+        }
+
+        protected override void OnTextChanged(EventArgs e)
+        {
+            base.OnTextChanged(e);
+            if (IsHandleCreated) ShowScrollBar(Handle, SB_VERT, false);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (IsHandleCreated) ShowScrollBar(Handle, SB_VERT, false);
         }
 
         public void ClearExtras()
@@ -1885,7 +2039,56 @@ namespace Inkwell
             {
                 base.WndProc(ref m);
                 if (extras.Count > 0 || hasLive) PaintExtras();
+                // RichEdit restores its stock scrollbar after content changes.
+                ShowScrollBar(Handle, SB_VERT, false);
+                PaintScrollbar();
                 return;
+            }
+
+            // slim overlay scrollbar
+            if (m.Msg == WM_LBUTTONDOWN)
+            {
+                Point sp = PointFromLParam(m.LParam);
+                if (ScrollbarZone().Contains(sp))
+                {
+                    ScrollbarDown(sp.Y);
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+            }
+
+            if (m.Msg == WM_MOUSEMOVE)
+            {
+                Point mp = PointFromLParam(m.LParam);
+                if (sbDrag)
+                {
+                    ScrollbarMove(mp.Y);
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+
+                bool inZone = ScrollbarZone().Contains(mp);
+                if (inZone != sbHover)
+                {
+                    sbHover = inZone;
+                    Cursor = inZone ? Cursors.Hand : Cursors.IBeam;
+                    Invalidate();
+                }
+            }
+
+            if (m.Msg == WM_LBUTTONUP && sbDrag)
+            {
+                sbDrag = false;
+                ReleaseCapture();
+                Invalidate();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (m.Msg == WM_CAPTURECHANGED && sbDrag)
+            {
+                sbDrag = false;
+                Invalidate();
             }
 
             // WParam is only a small key-state bitmask for the mouse messages we
@@ -2278,6 +2481,11 @@ namespace Inkwell
 
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         private static extern int SetWindowTheme(IntPtr hwnd, string sub, string list);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowScrollBar(IntPtr hWnd, int bar, bool show);
+
+        private const int SB_VERT = 1;
 
         [DllImport("user32.dll")]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -2683,6 +2891,7 @@ namespace Inkwell
 
             settingsPanel.Visible = true;
             settingsPanel.BringToFront();
+            HideSettingsScrollbar();
 
             Text = "Inkwell — Settings";
             statusLeft.Text = "Settings";
@@ -2690,6 +2899,16 @@ namespace Inkwell
             statusRight.Text = "";
 
             UpdateSettingsControls();
+        }
+
+        private void HideSettingsScrollbar()
+        {
+            try
+            {
+                if (settingsPanel.IsHandleCreated)
+                    ShowScrollBar(settingsPanel.Handle, SB_VERT, false);
+            }
+            catch { }
         }
 
         private Label SettingsLabel(Control parent, string text, int x, int y, float size, FontStyle style, bool muted)
@@ -2766,7 +2985,10 @@ namespace Inkwell
             {
                 try { SetWindowTheme(settingsPanel.Handle, "DarkMode_Explorer", null); }
                 catch { }
+                HideSettingsScrollbar();
             };
+            settingsPanel.Layout += delegate { HideSettingsScrollbar(); };
+            settingsPanel.Scroll += delegate { HideSettingsScrollbar(); };
 
             SettingsLabel(settingsPanel, "Settings", 34, 24, 24f, FontStyle.Bold, false);
             SettingsLabel(settingsPanel, "Appearance, behaviour and updates. Press Esc or click a tab to go back.",
@@ -3067,6 +3289,7 @@ namespace Inkwell
         private void RecolorDefaultText(Color oldColor, Color newColor)
         {
             int oldArgb = oldColor.ToArgb();
+            bool lightBg = P.Bg.GetBrightness() > 0.55f;
             bool prev = updatingState;
             updatingState = true;
 
@@ -3084,12 +3307,31 @@ namespace Inkwell
                     SendMessage(box.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
                     try
                     {
-                        for (int i = 0; i < box.TextLength; i++)
+                        int i = 0;
+                        while (i < box.TextLength)
                         {
                             box.Select(i, 1);
-                            if (box.SelectionColor.ToArgb() != oldArgb) continue;
+                            if (!NeedsRecolor(box.SelectionColor, oldArgb, lightBg))
+                            {
+                                i++;
+                                continue;
+                            }
+
+                            // Recolour whole contiguous runs in one go instead of
+                            // touching every character separately.
+                            int start = i;
+                            int end = i + 1;
+                            while (end < box.TextLength)
+                            {
+                                box.Select(end, 1);
+                                if (!NeedsRecolor(box.SelectionColor, oldArgb, lightBg)) break;
+                                end++;
+                            }
+
+                            box.Select(start, end - start);
                             box.SelectionColor = newColor;
-                            changed++;
+                            changed += end - start;
+                            i = end;
                         }
                     }
                     finally
@@ -3111,6 +3353,21 @@ namespace Inkwell
             {
                 updatingState = prev;
             }
+        }
+
+        private static bool NeedsRecolor(Color c, int oldArgb, bool lightBg)
+        {
+            if (c.ToArgb() == oldArgb) return true;
+
+            int max = Math.Max(c.R, Math.Max(c.G, c.B));
+            int min = Math.Min(c.R, Math.Min(c.G, c.B));
+            if (max - min > 24) return false;
+
+            float b = c.GetBrightness();
+            float bg = P.Bg.GetBrightness();
+            return Math.Abs(b - bg) < 0.25f
+                || (lightBg && b > 0.78f)
+                || (!lightBg && b < 0.22f);
         }
 
         private void UpdateThemeVisuals()

@@ -9,6 +9,10 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
 - **Auto-update** — on launch it checks the public GitHub release, downloads a
   newer build in the background and offers to restart into it. Toggle it in
   *Settings → Updates*; **Check now** is there too. No reinstall needed.
+- **Slim scrollbar** — a quiet overlay thumb replaces the stock Windows
+  scrollbar and stays draggable; the settings page scrolls with the wheel.
+- **Light and dark themes** — switching to a light background also rescues
+  plain white/black text so notes stay readable.
 - **Opens at the top** — files start scrolled to the beginning. Prefer the old
   behaviour (jump to the end)? Turn it off in *Settings → Behaviour*.
 - **Drag & drop** — drop one or more `.txt`, `.md`, `.log`, `.csv`, `.json`,
