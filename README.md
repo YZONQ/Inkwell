@@ -29,14 +29,15 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
   that whole run to the picks without disturbing anything already picked. Any
   formatting from the right-click menu is applied to all of them at once. `Esc`,
   a plain click, or typing clears the picks.
-- **Settings** — the gear icon at the top right of the tab strip. Change the
+- **Settings** — the sliders icon at the right end of the formatting toolbar. Change the
   accent colour, the background (text follows automatically so it stays readable),
   and the text colour. Colours apply instantly and are remembered. While the
-  settings page is open the formatting toolbar is hidden to give it more room.
+  settings page is open the formatting toolbar is hidden to give it more room
+  (press **Esc** or click a tab to go back).
   The same page
   also lets you choose a custom app icon (`.ico`, `.png`, `.jpg`, `.bmp` or `.gif`).
-  Under **Behaviour** you can switch smooth mouse-wheel scrolling off for
-  instant, line-by-line scrolling.
+  Under **Behaviour** you can switch smooth mouse-wheel scrolling off for the
+  standard, instant Windows wheel behaviour.
   The icon is used in the title bar and taskbar, and is also written into
   `Inkwell.exe` and into any shortcut that points at it (Desktop, Start menu,
   taskbar), so Explorer shows it too.

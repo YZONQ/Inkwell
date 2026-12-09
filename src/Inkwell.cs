@@ -335,6 +335,46 @@ namespace Inkwell
         }
     }
 
+    // Compact "sliders" icon for opening Settings from the toolbar.
+    internal sealed class SettingsGlyphButton : ToolStripButton
+    {
+        public SettingsGlyphButton()
+        {
+            AutoSize = false;
+            Size = new Size(34, 30);
+            Margin = new Padding(6, 0, 2, 0);
+            DisplayStyle = ToolStripItemDisplayStyle.None;
+            Alignment = ToolStripItemAlignment.Right;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+            float cx = Width / 2f;
+            float cy = Height / 2f;
+            Color c = !Enabled ? P.Dim : (Selected || Pressed ? P.Accent : P.Muted);
+
+            float left = cx - 7f;
+            float right = cx + 7f;
+            float[] ys = new float[] { cy - 5f, cy, cy + 5f };
+            float[] knobs = new float[] { cx - 2f, cx + 3f, cx - 4f };
+
+            using (Pen p = new Pen(c, 1.5f))
+            {
+                p.StartCap = LineCap.Round;
+                p.EndCap = LineCap.Round;
+                for (int i = 0; i < 3; i++)
+                {
+                    e.Graphics.DrawLine(p, left, ys[i], right, ys[i]);
+                    using (SolidBrush b = new SolidBrush(c))
+                        e.Graphics.FillEllipse(b, knobs[i] - 2.2f, ys[i] - 2.2f, 4.4f, 4.4f);
+                }
+            }
+        }
+    }
+
     // Hand-drawn alignment icon: three lines, positioned for left/centre/right.
     internal sealed class AlignGlyphButton : ToolStripButton
     {
@@ -500,7 +540,6 @@ namespace Inkwell
         private int hoverTab = -1;
         private int hoverClose = -1;
         private bool hoverNew;
-        private bool hoverSettings;
 
         private const float Pad = 12f;
         private const float Gap = 3f;
@@ -508,14 +547,12 @@ namespace Inkwell
         private const float MaxTab = 240f;
         private const float CloseSize = 18f;
         private const float NewSize = 26f;
-        private const float SettingsW = 44f;
 
         private struct TabLayout
         {
             public List<RectangleF> Tabs;
             public List<RectangleF> Closes;
             public RectangleF NewButton;
-            public RectangleF SettingsTab;
         }
 
         public TabBar()
@@ -567,7 +604,7 @@ namespace Inkwell
                 }
             }
 
-            float avail = Width - pad * 2f - (NewSize + 12f) * dpi - SettingsW * dpi - gap * 3f;
+            float avail = Width - pad * 2f - (NewSize + 12f) * dpi;
             if (total > avail && total > 0f)
             {
                 float k = Math.Max(0.42f, avail / total);
@@ -586,13 +623,9 @@ namespace Inkwell
                 x += widths[i] + gap;
             }
 
-            // The settings control is a bare icon pinned to the right edge.
-            l.SettingsTab = new RectangleF(Width - pad - SettingsW * dpi, top, SettingsW * dpi, h);
-
             float nb = NewSize * dpi;
             float nx = x + 2f * dpi;
-            float maxNx = Width - pad - SettingsW * dpi - gap - nb;
-            if (nx > maxNx) nx = maxNx;
+            if (nx + nb > Width - 6f * dpi) nx = Width - nb - 6f * dpi;
             if (nx < pad) nx = pad;
             l.NewButton = new RectangleF(nx, (Height - nb) / 2f, nb, nb);
             return l;
@@ -608,45 +641,6 @@ namespace Inkwell
                 g.DrawLine(p, r.X + m, r.Y + m, r.Right - m, r.Bottom - m);
                 g.DrawLine(p, r.Right - m, r.Y + m, r.X + m, r.Bottom - m);
             }
-        }
-
-        private static void DrawGear(Graphics g, RectangleF r, Color c, float dpi)
-        {
-            float cx = r.X + r.Width / 2f;
-            float cy = r.Y + r.Height / 2f;
-
-            using (Pen p = new Pen(c, 2.0f * dpi))
-            {
-                p.StartCap = LineCap.Round;
-                p.EndCap = LineCap.Round;
-                for (int i = 0; i < 8; i++)
-                {
-                    double a = Math.PI * i / 4.0;
-                    float x1 = cx + (float)(Math.Cos(a) * 4.4f * dpi);
-                    float y1 = cy + (float)(Math.Sin(a) * 4.4f * dpi);
-                    float x2 = cx + (float)(Math.Cos(a) * 6.7f * dpi);
-                    float y2 = cy + (float)(Math.Sin(a) * 6.7f * dpi);
-                    g.DrawLine(p, x1, y1, x2, y2);
-                }
-            }
-
-            using (Pen p = new Pen(c, 1.8f * dpi))
-                g.DrawEllipse(p, cx - 4.1f * dpi, cy - 4.1f * dpi, 8.2f * dpi, 8.2f * dpi);
-
-            using (SolidBrush b = new SolidBrush(c))
-                g.FillEllipse(b, cx - 1.2f * dpi, cy - 1.2f * dpi, 2.4f * dpi, 2.4f * dpi);
-        }
-
-        private static GraphicsPath RoundRect(RectangleF r, float rad)
-        {
-            GraphicsPath p = new GraphicsPath();
-            rad = Math.Max(1f, Math.Min(rad, Math.Min(r.Width, r.Height) / 2f));
-            p.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
-            p.AddArc(r.Right - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
-            p.AddArc(r.Right - rad * 2, r.Bottom - rad * 2, rad * 2, rad * 2, 0, 90);
-            p.AddArc(r.X, r.Bottom - rad * 2, rad * 2, rad * 2, 90, 90);
-            p.CloseFigure();
-            return p;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -698,33 +692,6 @@ namespace Inkwell
                     }
                     DrawX(g, cr, i == hoverClose ? P.Text : (sel ? Color.FromArgb(150, 150, 166) : P.Dim), dpi);
                 }
-            }
-
-            // settings icon (no tab background — just a gear)
-            {
-                RectangleF sr = l.SettingsTab;
-                bool sel = SettingsActive;
-                bool hov = hoverSettings;
-
-                float d = 28f * dpi;
-                RectangleF bubble = new RectangleF(sr.X + (sr.Width - d) / 2f,
-                    sr.Y + (sr.Height - d) / 2f, d, d);
-
-                if (sel || hov)
-                {
-                    using (GraphicsPath path = RoundRect(bubble, 8f * dpi))
-                    {
-                        using (SolidBrush b = new SolidBrush(sel ? P.TabActive : P.TabHover))
-                            g.FillPath(b, path);
-                        if (sel)
-                            using (Pen p = new Pen(P.Accent))
-                                g.DrawPath(p, path);
-                    }
-                }
-
-                RectangleF gr = new RectangleF(sr.X + (sr.Width - 18f * dpi) / 2f,
-                    sr.Y + (sr.Height - 18f * dpi) / 2f, 18f * dpi, 18f * dpi);
-                DrawGear(g, gr, sel ? P.Accent : (hov ? P.Text : P.Muted), dpi);
             }
 
             // new tab button
@@ -795,18 +762,6 @@ namespace Inkwell
                 return;
             }
 
-            if (l.SettingsTab.Contains(e.Location))
-            {
-                bool wasActive = SettingsActive;
-                SettingsActive = !SettingsActive;
-                Invalidate();
-                if (wasActive || SettingsActive)
-                {
-                    if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
-                }
-                return;
-            }
-
             int ci = HitClose(e.Location, l);
             if (ci >= 0 && (ci == Selected || ci == hoverTab))
             {
@@ -833,15 +788,13 @@ namespace Inkwell
             int c = HitClose(e.Location, l);
             if (c >= 0 && !(c == Selected || c == t)) c = -1;
             bool n = l.NewButton.Contains(e.Location);
-            bool s = l.SettingsTab.Contains(e.Location);
 
-            if (t != hoverTab || c != hoverClose || n != hoverNew || s != hoverSettings)
+            if (t != hoverTab || c != hoverClose || n != hoverNew)
             {
                 hoverTab = t;
                 hoverClose = c;
                 hoverNew = n;
-                hoverSettings = s;
-                Cursor = (c >= 0 || n || s) ? Cursors.Hand : Cursors.Default;
+                Cursor = (c >= 0 || n) ? Cursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }
@@ -849,12 +802,11 @@ namespace Inkwell
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (hoverTab != -1 || hoverClose != -1 || hoverNew || hoverSettings)
+            if (hoverTab != -1 || hoverClose != -1 || hoverNew)
             {
                 hoverTab = -1;
                 hoverClose = -1;
                 hoverNew = false;
-                hoverSettings = false;
                 Cursor = Cursors.Default;
                 Invalidate();
             }
@@ -864,8 +816,7 @@ namespace Inkwell
         {
             base.OnMouseDoubleClick(e);
             TabLayout l = Compute(Dpi());
-            if (HitTab(e.Location, l) < 0 && !l.NewButton.Contains(e.Location)
-                && !l.SettingsTab.Contains(e.Location))
+            if (HitTab(e.Location, l) < 0 && !l.NewButton.Contains(e.Location))
             {
                 if (NewRequested != null) NewRequested(this, EventArgs.Empty);
             }
@@ -900,10 +851,8 @@ namespace Inkwell
         private const int WM_LBUTTONDBLCLK = 0x0203;
         private const int WM_CAPTURECHANGED = 0x0215;
         private const int WM_MOUSEWHEEL = 0x020A;
-        private const int WM_VSCROLL = 0x0115;
-        private const int SB_LINEUP = 0;
-        private const int SB_LINEDOWN = 1;
-        private const int EM_GETFIRSTVISIBLELINE = 0x00CE;
+        private const int EM_GETSCROLLPOS = 0x04DD;
+        private const int EM_SETSCROLLPOS = 0x04DE;
         private const int MK_LBUTTON = 0x0001;
         private const int MK_CONTROL = 0x0008;
 
@@ -936,8 +885,8 @@ namespace Inkwell
         private bool dblPending;
         private int dblAnchor;
 
-        private double wheelTarget;
-        private double wheelDone;
+        private double wheelTargetPx;
+        private bool wheelAnimating;
         private readonly System.Windows.Forms.Timer wheelTimer = new System.Windows.Forms.Timer();
 
         public InkBox()
@@ -956,42 +905,55 @@ namespace Inkwell
             base.Dispose(disposing);
         }
 
-        private int ScrollByLines(int direction, int count)
+        private int GetScrollY()
         {
-            int moved = 0;
-            for (int i = 0; i < count; i++)
+            IntPtr buf = Marshal.AllocHGlobal(8);
+            try
             {
-                int before = (int)SendMessage(Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
-                SendMessage(Handle, WM_VSCROLL,
-                    (IntPtr)(direction > 0 ? SB_LINEDOWN : SB_LINEUP), IntPtr.Zero);
-                int after = (int)SendMessage(Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
-                if (after == before) break;
-                moved++;
+                Marshal.WriteInt32(buf, 0, 0);
+                Marshal.WriteInt32(buf, 4, 0);
+                SendMessage(Handle, EM_GETSCROLLPOS, IntPtr.Zero, buf);
+                return Marshal.ReadInt32(buf, 4);
             }
-            return moved;
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+
+        private void SetScrollY(int y)
+        {
+            IntPtr buf = Marshal.AllocHGlobal(8);
+            try
+            {
+                Marshal.WriteInt32(buf, 0, 0);
+                Marshal.WriteInt32(buf, 4, y);
+                SendMessage(Handle, EM_SETSCROLLPOS, IntPtr.Zero, buf);
+            }
+            finally { Marshal.FreeHGlobal(buf); }
         }
 
         private void StepWheelScroll()
         {
-            double remaining = wheelTarget - wheelDone;
-            if (Math.Abs(remaining) < 0.5)
+            if (!wheelAnimating)
             {
-                wheelTarget = 0;
-                wheelDone = 0;
                 wheelTimer.Stop();
                 return;
             }
 
-            int direction = remaining > 0 ? 1 : -1;
-            int lines = Math.Max(1, Math.Min(3, (int)Math.Round(Math.Abs(remaining) * 0.35)));
-            // Positive wheel delta scrolls the view up; negative scrolls down.
-            int moved = ScrollByLines(-direction, lines);
-            wheelDone += direction * moved;
-
-            if (moved == 0)
+            int current = GetScrollY();
+            double remaining = wheelTargetPx - current;
+            if (Math.Abs(remaining) < 1.0)
             {
-                wheelTarget = 0;
-                wheelDone = 0;
+                wheelAnimating = false;
+                wheelTimer.Stop();
+                return;
+            }
+
+            int step = (int)Math.Round(remaining * 0.30);
+            if (step == 0) step = remaining > 0 ? 1 : -1;
+            SetScrollY(current + step);
+
+            if (GetScrollY() == current)
+            {
+                wheelAnimating = false;
                 wheelTimer.Stop();
             }
         }
@@ -1126,20 +1088,27 @@ namespace Inkwell
 
         protected override void WndProc(ref Message m)
         {
-            // Smooth wheel scrolling: queue the intended distance and let a
-            // short timer walk the view there a line at a time.
+            // Smooth wheel scrolling: animate the RichEdit scroll position a
+            // few pixels at a time. With the setting off we fall through to the
+            // native Windows wheel behaviour.
             if (m.Msg == WM_MOUSEWHEEL && P.SmoothScroll
                 && (Control.ModifierKeys & (Keys.Control | Keys.Shift | Keys.Alt)) == 0)
             {
                 int delta = unchecked((short)(m.WParam.ToInt64() >> 16));
                 int lines = SystemInformation.MouseWheelScrollLines;
-                if (lines <= 0) lines = 3;
+                int lineH = Math.Max(8, Font.Height + 1);
+                if (lines < 0) lines = Math.Max(1, ClientSize.Height / lineH - 1);
+                if (lines == 0) lines = 3;
 
-                wheelTarget += (delta / 120.0) * lines;
-                if (wheelTarget > 80) wheelTarget = 80;
-                if (wheelTarget < -80) wheelTarget = -80;
+                if (!wheelAnimating)
+                {
+                    wheelTargetPx = GetScrollY();
+                    wheelAnimating = true;
+                }
 
+                wheelTargetPx -= (delta / 120.0) * lines * lineH;
                 if (!wheelTimer.Enabled) wheelTimer.Start();
+
                 m.Result = IntPtr.Zero;
                 return;
             }
@@ -1600,6 +1569,7 @@ namespace Inkwell
         private readonly GlyphButton bUndo = new GlyphButton();
         private readonly GlyphButton bRedo = new GlyphButton();
         private readonly GlyphButton bExport = new GlyphButton();
+        private readonly SettingsGlyphButton bSettings = new SettingsGlyphButton();
         private readonly ToolStripButton bCut = new ToolStripButton();
         private readonly ToolStripButton bCopy = new ToolStripButton();
         private readonly ToolStripButton bPaste = new ToolStripButton();
@@ -1786,6 +1756,7 @@ namespace Inkwell
 
             box.SelectionStart = box.TextLength;
             box.SelectionLength = 0;
+            box.SelectionColor = P.Text;
         }
 
         private void LoadFileIntoActive(string path)
@@ -1868,10 +1839,10 @@ namespace Inkwell
 
             hint.AutoSize = true;
             hint.BackColor = P.Editor;
-            hint.ForeColor = P.Dim;
-            hint.Font = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Point);
+            hint.ForeColor = P.Muted;
+            hint.Font = new Font("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Point);
             hint.Text = "Start typing…";
-            hint.Location = new Point(35, 26);
+            hint.Location = new Point(36, 25);
             hint.Cursor = Cursors.IBeam;
             hint.Click += delegate { if (rtf != null) rtf.Focus(); };
 
@@ -1922,6 +1893,9 @@ namespace Inkwell
             if (active != null) active.Box.Visible = false;
             hint.Visible = false;
             bar.Visible = false;
+
+            tabs.SettingsActive = true;
+            tabs.Invalidate();
 
             settingsPanel.Visible = true;
             settingsPanel.BringToFront();
@@ -2009,7 +1983,7 @@ namespace Inkwell
             };
 
             SettingsLabel("Settings", 34, 24, 24f, FontStyle.Bold, false);
-            SettingsLabel("Appearance, behaviour and updates. Changes apply immediately.",
+            SettingsLabel("Appearance, behaviour and updates. Press Esc or click a tab to go back.",
                 36, 70, 9.75f, FontStyle.Regular, true);
 
             SettingsLabel("Appearance", 34, 112, 11.5f, FontStyle.Bold, false);
@@ -2357,7 +2331,7 @@ namespace Inkwell
 
             editorHost.BackColor = P.Editor;
             hint.BackColor = P.Editor;
-            hint.ForeColor = P.Dim;
+            hint.ForeColor = P.Muted;
 
             bar.BackColor = P.Bar;
             bar.ForeColor = P.Text;
@@ -3292,6 +3266,10 @@ namespace Inkwell
             bar.Items.Add(ToolSeparator());
             bar.Items.Add(bExport);
             bar.Items.Add(bClear);
+
+            bSettings.ToolTipText = "Settings  (Esc to close)";
+            bSettings.Click += delegate { ShowSettings(); };
+            bar.Items.Add(bSettings);
         }
 
         private static ToolStripSeparator ToolSeparator()
@@ -4107,6 +4085,7 @@ namespace Inkwell
                 d.Box.LoadFile(d.FilePath, RichTextBoxStreamType.RichText);
                 d.Box.SelectionStart = d.Box.TextLength;
                 d.Box.SelectionLength = 0;
+                d.Box.SelectionColor = P.Text;
             }
             catch { }
 
