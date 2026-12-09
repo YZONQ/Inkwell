@@ -502,7 +502,7 @@ namespace Inkwell
         private const float MaxTab = 236f;
         private const float CloseSize = 18f;
         private const float NewSize = 26f;
-        private const float SettingsW = 126f;
+        private const float SettingsW = 44f;
 
         private struct TabLayout
         {
@@ -561,7 +561,7 @@ namespace Inkwell
                 }
             }
 
-            float avail = Width - pad * 2f - (NewSize + 12f) * dpi - (SettingsW + Gap) * dpi;
+            float avail = Width - pad * 2f - (NewSize + 12f) * dpi - SettingsW * dpi - gap * 3f;
             if (total > avail && total > 0f)
             {
                 float k = Math.Max(0.42f, avail / total);
@@ -580,12 +580,14 @@ namespace Inkwell
                 x += widths[i] + gap;
             }
 
-            l.SettingsTab = new RectangleF(x, top, SettingsW * dpi, h);
-            x += SettingsW * dpi + gap;
+            // The settings control is a bare icon pinned to the right edge.
+            l.SettingsTab = new RectangleF(Width - pad - SettingsW * dpi, top, SettingsW * dpi, h);
 
             float nb = NewSize * dpi;
             float nx = x + 2f * dpi;
-            if (nx + nb > Width - 6f * dpi) nx = Width - nb - 6f * dpi;
+            float maxNx = Width - pad - SettingsW * dpi - gap - nb;
+            if (nx > maxNx) nx = maxNx;
+            if (nx < pad) nx = pad;
             l.NewButton = new RectangleF(nx, (Height - nb) / 2f, nb, nb);
             return l;
         }
@@ -674,38 +676,24 @@ namespace Inkwell
                 }
             }
 
-            // settings tab
+            // settings icon (no tab background — just a gear)
             {
                 RectangleF sr = l.SettingsTab;
                 bool sel = SettingsActive;
                 bool hov = hoverSettings;
-                Color fill = sel ? P.TabActive : (hov ? P.TabHover : P.TabIdle);
 
-                using (GraphicsPath path = TopRounded(sr, 7f * dpi))
-                using (SolidBrush b = new SolidBrush(fill))
-                    g.FillPath(b, path);
-
-                if (sel)
+                float d = 30f * dpi;
+                RectangleF bubble = new RectangleF(sr.X + (sr.Width - d) / 2f,
+                    sr.Y + (sr.Height - d) / 2f, d, d);
+                if (sel || hov)
                 {
-                    using (Pen p = new Pen(P.Accent, 2f * dpi))
-                        g.DrawLine(p, sr.X + 9f * dpi, sr.Y + 1f * dpi, sr.Right - 9f * dpi, sr.Y + 1f * dpi);
+                    using (SolidBrush b = new SolidBrush(sel ? P.TabActive : P.TabHover))
+                        g.FillEllipse(b, bubble);
                 }
 
-                RectangleF gr = new RectangleF(sr.X + 10f * dpi, sr.Y + (sr.Height - 14f * dpi) / 2f,
-                    14f * dpi, 14f * dpi);
+                RectangleF gr = new RectangleF(sr.X + (sr.Width - 16f * dpi) / 2f,
+                    sr.Y + (sr.Height - 16f * dpi) / 2f, 16f * dpi, 16f * dpi);
                 DrawGear(g, gr, sel ? P.Accent : (hov ? P.Text : P.Muted), dpi);
-
-                Rectangle textRect = new Rectangle(
-                    (int)(sr.X + 30f * dpi),
-                    (int)sr.Y,
-                    (int)Math.Max(8f, sr.Width - 38f * dpi),
-                    (int)sr.Height);
-
-                TextRenderer.DrawText(g, "Settings", Font, textRect,
-                    sel ? P.Text : (hov ? Color.FromArgb(176, 176, 192) : P.Muted),
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-                    TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis |
-                    TextFormatFlags.NoPadding);
             }
 
             // new tab button
@@ -725,13 +713,7 @@ namespace Inkwell
             // bottom border, interrupted under the selected tab
             using (Pen p = new Pen(P.Border))
             {
-                if (SettingsActive)
-                {
-                    RectangleF sr = l.SettingsTab;
-                    g.DrawLine(p, 0, Height - 1, sr.X, Height - 1);
-                    g.DrawLine(p, sr.Right, Height - 1, Width, Height - 1);
-                }
-                else if (Selected >= 0 && Selected < l.Tabs.Count)
+                if (Selected >= 0 && Selected < l.Tabs.Count && !SettingsActive)
                 {
                     RectangleF sel = l.Tabs[Selected];
                     g.DrawLine(p, 0, Height - 1, sel.X, Height - 1);
@@ -753,7 +735,6 @@ namespace Inkwell
         {
             for (int i = 0; i < l.Tabs.Count; i++)
                 if (l.Tabs[i].Contains(p)) return i;
-            if (l.SettingsTab.Contains(p)) return Titles.Count;
             return -1;
         }
 
@@ -783,6 +764,18 @@ namespace Inkwell
                 return;
             }
 
+            if (l.SettingsTab.Contains(e.Location))
+            {
+                bool wasActive = SettingsActive;
+                SettingsActive = !SettingsActive;
+                Invalidate();
+                if (wasActive || SettingsActive)
+                {
+                    if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
+                }
+                return;
+            }
+
             int ci = HitClose(e.Location, l);
             if (ci >= 0 && (ci == Selected || ci == hoverTab))
             {
@@ -791,16 +784,6 @@ namespace Inkwell
             }
 
             int t = HitTab(e.Location, l);
-            if (t == Titles.Count)
-            {
-                if (!SettingsActive)
-                {
-                    SettingsActive = true;
-                    Invalidate();
-                    if (SelectionChanged != null) SelectionChanged(this, EventArgs.Empty);
-                }
-                return;
-            }
             if (t >= 0 && (t != Selected || SettingsActive))
             {
                 SettingsActive = false;
@@ -850,7 +833,8 @@ namespace Inkwell
         {
             base.OnMouseDoubleClick(e);
             TabLayout l = Compute(Dpi());
-            if (HitTab(e.Location, l) < 0 && !l.NewButton.Contains(e.Location))
+            if (HitTab(e.Location, l) < 0 && !l.NewButton.Contains(e.Location)
+                && !l.SettingsTab.Contains(e.Location))
             {
                 if (NewRequested != null) NewRequested(this, EventArgs.Empty);
             }
@@ -1626,25 +1610,107 @@ namespace Inkwell
             string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (files == null || files.Length == 0) return;
 
-            int opened = 0;
+            List<string> paths = new List<string>();
             foreach (string path in files)
             {
-                try
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
+                if (!IsDroppableText(Path.GetExtension(path))) continue;
+                paths.Add(path);
+            }
+            if (paths.Count == 0) return;
+
+            // Ctrl+drop inserts the file's contents into the current tab, even
+            // when it already has text. A plain drop reuses an empty tab and
+            // opens new tabs for everything else.
+            bool insert = (Control.ModifierKeys & Keys.Control) != 0
+                || (e.KeyState & 8) != 0;
+
+            try
+            {
+                if (insert)
                 {
-                    if (string.IsNullOrEmpty(path) || !File.Exists(path)) continue;
-                    if (!IsDroppableText(Path.GetExtension(path))) continue;
-                    OpenExternal(path);
-                    opened++;
+                    InsertIntoActive(paths);
                 }
-                catch (Exception ex)
+                else
                 {
-                    statusLeft.Text = "Could not open " + Path.GetFileName(path) + ": " + ex.Message;
-                    statusLeft.ForeColor = Color.FromArgb(255, 120, 120);
+                    bool reused = false;
+                    foreach (string path in paths)
+                    {
+                        if (!reused && active != null && active.Box.TextLength == 0)
+                        {
+                            LoadFileIntoActive(path);
+                            reused = true;
+                        }
+                        else
+                        {
+                            OpenExternal(path);
+                        }
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                statusLeft.Text = "Could not open that file: " + ex.Message;
+                statusLeft.ForeColor = Color.FromArgb(255, 120, 120);
             }
 
             ShowSelf();
             if (active != null) active.Box.Focus();
+        }
+
+        private static bool IsRichPath(string path)
+        {
+            return path.EndsWith(".rtf", StringComparison.OrdinalIgnoreCase)
+                || path.EndsWith(".inkwell", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void LoadContent(RichTextBox box, string path)
+        {
+            if (IsRichPath(path)) box.LoadFile(path, RichTextBoxStreamType.RichText);
+            else box.Text = File.ReadAllText(path);
+
+            box.SelectionStart = box.TextLength;
+            box.SelectionLength = 0;
+        }
+
+        private void LoadFileIntoActive(string path)
+        {
+            Doc d = active;
+            if (d == null) { OpenExternal(path); return; }
+
+            LoadContent(d.Box, path);
+            d.Box.ClearUndo();
+            d.Dirty = true;
+            UpdateTitle(d);
+            Activate(d);
+            SaveDoc(d);
+            SaveSession();
+        }
+
+        private void InsertIntoActive(List<string> paths)
+        {
+            if (active == null) return;
+            RichTextBox box = active.Box;
+
+            updatingState = true;
+            try
+            {
+                bool first = true;
+                foreach (string path in paths)
+                {
+                    if (!first && !IsRichPath(path)) box.SelectedText = "\r\n";
+                    first = false;
+
+                    if (IsRichPath(path)) box.SelectedRtf = File.ReadAllText(path);
+                    else box.SelectedText = File.ReadAllText(path);
+                }
+            }
+            finally { updatingState = false; }
+
+            active.Dirty = true;
+            UpdateTitle(active);
+            SaveDoc(active);
+            SaveSession();
         }
 
         private static void DetectFonts()
@@ -1740,6 +1806,7 @@ namespace Inkwell
         {
             if (active != null) active.Box.Visible = false;
             hint.Visible = false;
+            bar.Visible = false;
 
             settingsPanel.Visible = true;
             settingsPanel.BringToFront();
@@ -3572,13 +3639,7 @@ namespace Inkwell
 
                 Doc d = CreateDoc(NewId());
                 ApplyInkDefaults(d.Box);
-
-                if (path.EndsWith(".rtf", StringComparison.OrdinalIgnoreCase)
-                    || path.EndsWith(".inkwell", StringComparison.OrdinalIgnoreCase))
-                    d.Box.LoadFile(path, RichTextBoxStreamType.RichText);
-                else
-                    d.Box.Text = File.ReadAllText(path);
-
+                LoadContent(d.Box, path);
                 UpdateTitle(d);
                 Activate(d);
                 d.Box.Focus();
@@ -3688,6 +3749,7 @@ namespace Inkwell
 
             tabs.SettingsActive = false;
             settingsPanel.Visible = false;
+            bar.Visible = true;
 
             if (active != null && active != d) active.Box.Visible = false;
 

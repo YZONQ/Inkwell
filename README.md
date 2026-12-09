@@ -10,8 +10,10 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
   newer build in the background and offers to restart into it. Toggle it in
   *Settings → Updates*; **Check now** is there too. No reinstall needed.
 - **Drag & drop** — drop one or more `.txt`, `.md`, `.log`, `.csv`, `.json`,
-  `.rtf`, `.inkwell` (and other plain-text) files anywhere on the window and each
-  one opens in its own new tab. No cloud, no uploads — everything stays local.
+  `.rtf`, `.inkwell` (and other plain-text) files anywhere on the window. If the
+  current tab is empty it is filled in place; otherwise each file opens in its
+  own new tab. Hold **Ctrl** while dropping to paste the file's contents into the
+  current tab at the caret, even if it already has text. No cloud, no uploads.
 - **Autosave** — saves ~1s after you stop typing, and on close/deactivate.
 - **Formatting toolbar** — clean monochrome icons for undo/redo, font size, bold,
   italic, underline, strikethrough, align left/centre/right, bulleted list,
@@ -27,9 +29,11 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
   that whole run to the picks without disturbing anything already picked. Any
   formatting from the right-click menu is applied to all of them at once. `Esc`,
   a plain click, or typing clears the picks.
-- **Settings tab** — the gear tab at the right end of the tab strip. Change the
+- **Settings** — the gear icon at the top right of the tab strip. Change the
   accent colour, the background (text follows automatically so it stays readable),
-  and the text colour. Colours apply instantly and are remembered. The same page
+  and the text colour. Colours apply instantly and are remembered. While the
+  settings page is open the formatting toolbar is hidden to give it more room.
+  The same page
   lets you choose a custom app icon (`.ico`, `.png`, `.jpg`, `.bmp` or `.gif`).
   The icon is used in the title bar and taskbar, and is also written into
   `Inkwell.exe` and into any shortcut that points at it (Desktop, Start menu,
