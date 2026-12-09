@@ -1366,6 +1366,24 @@ namespace Inkwell
             using (FileStream dest = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
                 source.CopyTo(dest);
 
+            // Make sure we downloaded a real program and not an error page.
+            FileInfo info = new FileInfo(tmp);
+            bool valid = info.Length > 20000;
+            if (valid)
+            {
+                using (FileStream check = File.OpenRead(tmp))
+                {
+                    int a = check.ReadByte();
+                    int b = check.ReadByte();
+                    valid = a == 'M' && b == 'Z';
+                }
+            }
+            if (!valid)
+            {
+                try { File.Delete(tmp); } catch { }
+                throw new Exception("The downloaded update is not a valid program.");
+            }
+
             if (File.Exists(target)) File.Delete(target);
             File.Move(tmp, target);
             return target;
@@ -1382,13 +1400,17 @@ namespace Inkwell
 
             string lines =
                 "@echo off\r\n" +
+                "set n=0\r\n" +
                 ":retry\r\n" +
                 "copy /y \"" + newExe + "\" \"" + current + "\" >nul 2>&1\r\n" +
-                "if errorlevel 1 (\r\n" +
-                "  ping -n 2 127.0.0.1 >nul\r\n" +
-                "  goto retry\r\n" +
-                ")\r\n" +
+                "if not errorlevel 1 goto done\r\n" +
+                "set /a n+=1\r\n" +
+                "if %n% geq 60 goto fail\r\n" +
+                "ping -n 2 127.0.0.1 >nul\r\n" +
+                "goto retry\r\n" +
+                ":done\r\n" +
                 "start \"\" \"" + current + "\"\r\n" +
+                ":fail\r\n" +
                 "del \"%~f0\"\r\n";
 
             File.WriteAllText(bat, lines, Encoding.Default);
