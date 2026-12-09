@@ -52,9 +52,10 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
 
 ## Install it
 
-The easiest way to share Inkwell is the single file **`InkwellSetup.exe`**
-(kept in the project root and in `dist\`). Copy that one file to the other PC
-and double-click it.
+Download the newest **`InkwellSetup.exe`** from
+[the latest release](https://github.com/YZONQ/Inkwell/releases/latest) and
+double-click it. The app then updates itself from that release — you only
+install once.
 
 - Installs for the current user only — **no administrator rights**.
 - Goes to `%LOCALAPPDATA%\Programs\Inkwell`.
@@ -62,8 +63,8 @@ and double-click it.
 - Registers `.inkwell` and the text formats, plus a normal uninstall entry.
 - Starts Inkwell when it finishes.
 
-Prefer no installer? `dist\Inkwell-portable.zip` contains `Inkwell.exe` and can
-be unzipped anywhere and run directly.
+Prefer no installer? Download `Inkwell-portable.zip` from the same release,
+unzip it anywhere and run `Inkwell.exe`.
 
 ## Uninstall
 

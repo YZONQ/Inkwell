@@ -1,5 +1,8 @@
 # Build output
 build/stage/
+dist/
+/Inkwell.exe
+/InkwellSetup.exe
 *.orig
 *.tmp
 
@@ -7,7 +10,3 @@ build/stage/
 .vs/
 *.user
 *.suo
-
-# Don't ignore the shared release files
-!dist/InkwellSetup.exe
-!dist/Inkwell-portable.zip
