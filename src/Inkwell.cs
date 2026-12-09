@@ -46,6 +46,9 @@ namespace Inkwell
         public static bool AutoUpdate = true;
         public static string SkippedUpdate = "";
 
+        // Animated mouse-wheel scrolling in the editor.
+        public static bool SmoothScroll = true;
+
         public static readonly string[] IconExtensions =
             new string[] { ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".gif" };
 
@@ -141,6 +144,7 @@ namespace Inkwell
             IconFile = "";
             AutoUpdate = true;
             SkippedUpdate = "";
+            SmoothScroll = true;
 
             try
             {
@@ -163,6 +167,7 @@ namespace Inkwell
                     else if (key == "icon") IconFile = val;
                     else if (key == "autoupdate") AutoUpdate = val != "0";
                     else if (key == "skipped") SkippedUpdate = val;
+                    else if (key == "smoothscroll") SmoothScroll = val != "0";
                 }
                 SetTheme(bg, accent, text);
             }
@@ -181,7 +186,8 @@ namespace Inkwell
                     "text=" + Hex(Text),
                     "icon=" + IconFile,
                     "autoupdate=" + (AutoUpdate ? "1" : "0"),
-                    "skipped=" + SkippedUpdate
+                    "skipped=" + SkippedUpdate,
+                    "smoothscroll=" + (SmoothScroll ? "1" : "0")
                 });
             }
             catch { }
@@ -496,10 +502,10 @@ namespace Inkwell
         private bool hoverNew;
         private bool hoverSettings;
 
-        private const float Pad = 10f;
-        private const float Gap = 2f;
-        private const float MinTab = 112f;
-        private const float MaxTab = 236f;
+        private const float Pad = 12f;
+        private const float Gap = 3f;
+        private const float MinTab = 116f;
+        private const float MaxTab = 240f;
         private const float CloseSize = 18f;
         private const float NewSize = 26f;
         private const float SettingsW = 44f;
@@ -517,7 +523,7 @@ namespace Inkwell
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
                      ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
             BackColor = P.Bar;
-            Height = 42;
+            Height = 46;
             Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
             DoubleBuffered = true;
         }
@@ -543,7 +549,7 @@ namespace Inkwell
             float gap = Gap * dpi;
             float minW = MinTab * dpi;
             float maxW = MaxTab * dpi;
-            float top = 7f * dpi;
+            float top = 8f * dpi;
             float h = Height - top;
 
             List<float> widths = new List<float>();
@@ -608,21 +614,39 @@ namespace Inkwell
         {
             float cx = r.X + r.Width / 2f;
             float cy = r.Y + r.Height / 2f;
-            using (Pen p = new Pen(c, 1.5f * dpi))
+
+            using (Pen p = new Pen(c, 2.0f * dpi))
             {
                 p.StartCap = LineCap.Round;
                 p.EndCap = LineCap.Round;
                 for (int i = 0; i < 8; i++)
                 {
                     double a = Math.PI * i / 4.0;
-                    float x1 = cx + (float)(Math.Cos(a) * 3.1f * dpi);
-                    float y1 = cy + (float)(Math.Sin(a) * 3.1f * dpi);
-                    float x2 = cx + (float)(Math.Cos(a) * 5.0f * dpi);
-                    float y2 = cy + (float)(Math.Sin(a) * 5.0f * dpi);
+                    float x1 = cx + (float)(Math.Cos(a) * 4.4f * dpi);
+                    float y1 = cy + (float)(Math.Sin(a) * 4.4f * dpi);
+                    float x2 = cx + (float)(Math.Cos(a) * 6.7f * dpi);
+                    float y2 = cy + (float)(Math.Sin(a) * 6.7f * dpi);
                     g.DrawLine(p, x1, y1, x2, y2);
                 }
-                g.DrawEllipse(p, cx - 3.0f * dpi, cy - 3.0f * dpi, 6.0f * dpi, 6.0f * dpi);
             }
+
+            using (Pen p = new Pen(c, 1.8f * dpi))
+                g.DrawEllipse(p, cx - 4.1f * dpi, cy - 4.1f * dpi, 8.2f * dpi, 8.2f * dpi);
+
+            using (SolidBrush b = new SolidBrush(c))
+                g.FillEllipse(b, cx - 1.2f * dpi, cy - 1.2f * dpi, 2.4f * dpi, 2.4f * dpi);
+        }
+
+        private static GraphicsPath RoundRect(RectangleF r, float rad)
+        {
+            GraphicsPath p = new GraphicsPath();
+            rad = Math.Max(1f, Math.Min(rad, Math.Min(r.Width, r.Height) / 2f));
+            p.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
+            p.AddArc(r.Right - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
+            p.AddArc(r.Right - rad * 2, r.Bottom - rad * 2, rad * 2, rad * 2, 0, 90);
+            p.AddArc(r.X, r.Bottom - rad * 2, rad * 2, rad * 2, 90, 90);
+            p.CloseFigure();
+            return p;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -642,7 +666,7 @@ namespace Inkwell
                 bool hov = i == hoverTab;
                 Color fill = sel ? P.TabActive : (hov ? P.TabHover : P.TabIdle);
 
-                using (GraphicsPath path = TopRounded(r, 7f * dpi))
+                using (GraphicsPath path = TopRounded(r, 8f * dpi))
                 using (SolidBrush b = new SolidBrush(fill))
                     g.FillPath(b, path);
 
@@ -682,17 +706,24 @@ namespace Inkwell
                 bool sel = SettingsActive;
                 bool hov = hoverSettings;
 
-                float d = 30f * dpi;
+                float d = 28f * dpi;
                 RectangleF bubble = new RectangleF(sr.X + (sr.Width - d) / 2f,
                     sr.Y + (sr.Height - d) / 2f, d, d);
+
                 if (sel || hov)
                 {
-                    using (SolidBrush b = new SolidBrush(sel ? P.TabActive : P.TabHover))
-                        g.FillEllipse(b, bubble);
+                    using (GraphicsPath path = RoundRect(bubble, 8f * dpi))
+                    {
+                        using (SolidBrush b = new SolidBrush(sel ? P.TabActive : P.TabHover))
+                            g.FillPath(b, path);
+                        if (sel)
+                            using (Pen p = new Pen(P.Accent))
+                                g.DrawPath(p, path);
+                    }
                 }
 
-                RectangleF gr = new RectangleF(sr.X + (sr.Width - 16f * dpi) / 2f,
-                    sr.Y + (sr.Height - 16f * dpi) / 2f, 16f * dpi, 16f * dpi);
+                RectangleF gr = new RectangleF(sr.X + (sr.Width - 18f * dpi) / 2f,
+                    sr.Y + (sr.Height - 18f * dpi) / 2f, 18f * dpi, 18f * dpi);
                 DrawGear(g, gr, sel ? P.Accent : (hov ? P.Text : P.Muted), dpi);
             }
 
@@ -868,6 +899,11 @@ namespace Inkwell
         private const int WM_LBUTTONUP = 0x0202;
         private const int WM_LBUTTONDBLCLK = 0x0203;
         private const int WM_CAPTURECHANGED = 0x0215;
+        private const int WM_MOUSEWHEEL = 0x020A;
+        private const int WM_VSCROLL = 0x0115;
+        private const int SB_LINEUP = 0;
+        private const int SB_LINEDOWN = 1;
+        private const int EM_GETFIRSTVISIBLELINE = 0x00CE;
         private const int MK_LBUTTON = 0x0001;
         private const int MK_CONTROL = 0x0008;
 
@@ -899,6 +935,66 @@ namespace Inkwell
 
         private bool dblPending;
         private int dblAnchor;
+
+        private double wheelTarget;
+        private double wheelDone;
+        private readonly System.Windows.Forms.Timer wheelTimer = new System.Windows.Forms.Timer();
+
+        public InkBox()
+        {
+            wheelTimer.Interval = 15;
+            wheelTimer.Tick += delegate { StepWheelScroll(); };
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                wheelTimer.Stop();
+                wheelTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        private int ScrollByLines(int direction, int count)
+        {
+            int moved = 0;
+            for (int i = 0; i < count; i++)
+            {
+                int before = (int)SendMessage(Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+                SendMessage(Handle, WM_VSCROLL,
+                    (IntPtr)(direction > 0 ? SB_LINEDOWN : SB_LINEUP), IntPtr.Zero);
+                int after = (int)SendMessage(Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+                if (after == before) break;
+                moved++;
+            }
+            return moved;
+        }
+
+        private void StepWheelScroll()
+        {
+            double remaining = wheelTarget - wheelDone;
+            if (Math.Abs(remaining) < 0.5)
+            {
+                wheelTarget = 0;
+                wheelDone = 0;
+                wheelTimer.Stop();
+                return;
+            }
+
+            int direction = remaining > 0 ? 1 : -1;
+            int lines = Math.Max(1, Math.Min(3, (int)Math.Round(Math.Abs(remaining) * 0.35)));
+            // Positive wheel delta scrolls the view up; negative scrolls down.
+            int moved = ScrollByLines(-direction, lines);
+            wheelDone += direction * moved;
+
+            if (moved == 0)
+            {
+                wheelTarget = 0;
+                wheelDone = 0;
+                wheelTimer.Stop();
+            }
+        }
 
         public bool HasExtras { get { return extras.Count > 0; } }
         public IList<Span> ExtraSpans { get { return extras; } }
@@ -1030,6 +1126,24 @@ namespace Inkwell
 
         protected override void WndProc(ref Message m)
         {
+            // Smooth wheel scrolling: queue the intended distance and let a
+            // short timer walk the view there a line at a time.
+            if (m.Msg == WM_MOUSEWHEEL && P.SmoothScroll
+                && (Control.ModifierKeys & (Keys.Control | Keys.Shift | Keys.Alt)) == 0)
+            {
+                int delta = unchecked((short)(m.WParam.ToInt64() >> 16));
+                int lines = SystemInformation.MouseWheelScrollLines;
+                if (lines <= 0) lines = 3;
+
+                wheelTarget += (delta / 120.0) * lines;
+                if (wheelTarget > 80) wheelTarget = 80;
+                if (wheelTarget < -80) wheelTarget = -80;
+
+                if (!wheelTimer.Enabled) wheelTimer.Start();
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
             if (m.Msg == WM_PAINT)
             {
                 base.WndProc(ref m);
@@ -1513,6 +1627,7 @@ namespace Inkwell
         private Button bOpenWith;
         private Button bCheckUpdate;
         private CheckBox chkAutoUpdate;
+        private CheckBox chkSmoothScroll;
         private Label updateStatus;
         private bool updateBusy;
         private PictureBox iconPreview;
@@ -1749,14 +1864,14 @@ namespace Inkwell
 
             editorHost.Dock = DockStyle.Fill;
             editorHost.BackColor = P.Editor;
-            editorHost.Padding = new Padding(28, 20, 12, 12);
+            editorHost.Padding = new Padding(34, 24, 24, 18);
 
             hint.AutoSize = true;
             hint.BackColor = P.Editor;
             hint.ForeColor = P.Dim;
             hint.Font = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Point);
             hint.Text = "Start typing…";
-            hint.Location = new Point(29, 22);
+            hint.Location = new Point(35, 26);
             hint.Cursor = Cursors.IBeam;
             hint.Click += delegate { if (rtf != null) rtf.Focus(); };
 
@@ -1826,10 +1941,38 @@ namespace Inkwell
             l.Text = text;
             l.Font = new Font("Segoe UI", size, style, GraphicsUnit.Point);
             l.ForeColor = muted ? P.Muted : P.Text;
-            if (muted) l.Tag = "muted";
+            if (muted)
+            {
+                l.Tag = "muted";
+                l.MaximumSize = new Size(860, 0);
+            }
             l.Location = new Point(x, y);
             settingsPanel.Controls.Add(l);
             return l;
+        }
+
+        private void SettingsRule(int y)
+        {
+            Panel line = new Panel();
+            line.Tag = "rule";
+            line.Location = new Point(36, y);
+            line.Size = new Size(880, 1);
+            line.BackColor = P.Border;
+            settingsPanel.Controls.Add(line);
+        }
+
+        private CheckBox SettingsCheck(string text, int x, int y)
+        {
+            CheckBox c = new CheckBox();
+            c.Text = text;
+            c.AutoSize = true;
+            c.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            c.ForeColor = P.Text;
+            c.BackColor = P.Editor;
+            c.Cursor = Cursors.Hand;
+            c.Location = new Point(x, y);
+            settingsPanel.Controls.Add(c);
+            return c;
         }
 
         private Button SettingsButton(string text, int x, int y, int w, int h, EventHandler click)
@@ -1859,72 +2002,90 @@ namespace Inkwell
             settingsPanel.BackColor = P.Editor;
             settingsPanel.Visible = false;
             settingsPanel.AutoScroll = true;
+            settingsPanel.HandleCreated += delegate
+            {
+                try { SetWindowTheme(settingsPanel.Handle, "DarkMode_Explorer", null); }
+                catch { }
+            };
 
-            SettingsLabel("Settings", 28, 20, 20f, FontStyle.Bold, false);
-            SettingsLabel("Colours, app icon and default app. Changes apply right away and are remembered.",
-                30, 62, 9.75f, FontStyle.Regular, true);
+            SettingsLabel("Settings", 34, 24, 24f, FontStyle.Bold, false);
+            SettingsLabel("Appearance, behaviour and updates. Changes apply immediately.",
+                36, 70, 9.75f, FontStyle.Regular, true);
 
-            SettingsLabel("Theme", 28, 108, 11f, FontStyle.Bold, false);
+            SettingsLabel("Appearance", 34, 112, 11.5f, FontStyle.Bold, false);
 
-            SettingsLabel("Accent colour", 30, 150, 9.75f, FontStyle.Regular, false);
-            bAccent = SettingsButton("", 214, 143, 112, 30, delegate { PickThemeColor(0); });
+            SettingsLabel("Accent colour", 36, 148, 9.75f, FontStyle.Regular, false);
+            bAccent = SettingsButton("", 250, 140, 120, 32, delegate { PickThemeColor(0); });
 
-            SettingsLabel("Background colour", 30, 192, 9.75f, FontStyle.Regular, false);
-            bBg = SettingsButton("", 214, 185, 112, 30, delegate { PickThemeColor(1); });
+            SettingsLabel("Background colour", 36, 186, 9.75f, FontStyle.Regular, false);
+            bBg = SettingsButton("", 250, 178, 120, 32, delegate { PickThemeColor(1); });
 
-            SettingsLabel("Text colour", 30, 234, 9.75f, FontStyle.Regular, false);
-            bText = SettingsButton("", 214, 227, 112, 30, delegate { PickThemeColor(2); });
+            SettingsLabel("Text colour", 36, 224, 9.75f, FontStyle.Regular, false);
+            bText = SettingsButton("", 250, 216, 120, 32, delegate { PickThemeColor(2); });
 
-            bResetTheme = SettingsButton("Reset colours", 30, 274, 140, 30,
+            bResetTheme = SettingsButton("Reset colours", 36, 258, 140, 32,
                 delegate { P.ResetTheme(); AfterThemeChange(); });
 
-            SettingsLabel("App icon", 28, 332, 11f, FontStyle.Bold, false);
+            SettingsRule(312);
+
+            SettingsLabel("App icon", 34, 332, 11.5f, FontStyle.Bold, false);
 
             iconPreview = new PictureBox();
-            iconPreview.Location = new Point(30, 366);
-            iconPreview.Size = new Size(56, 56);
+            iconPreview.Location = new Point(36, 366);
+            iconPreview.Size = new Size(52, 52);
             iconPreview.SizeMode = PictureBoxSizeMode.Zoom;
             iconPreview.BackColor = P.Bar;
             iconPreview.BorderStyle = BorderStyle.FixedSingle;
             settingsPanel.Controls.Add(iconPreview);
 
-            bPickIcon = SettingsButton("Choose icon…", 104, 374, 132, 34,
+            bPickIcon = SettingsButton("Choose icon…", 104, 366, 128, 32,
                 delegate { PickIcon(); });
-            bResetIcon = SettingsButton("Reset icon", 244, 374, 110, 34,
+            bResetIcon = SettingsButton("Reset icon", 240, 366, 108, 32,
                 delegate { ResetIcon(); });
 
-            SettingsLabel("Shown in the title bar and taskbar. It also updates Inkwell.exe and any shortcuts pointing at it.",
-                30, 418, 9f, FontStyle.Regular, true);
+            SettingsLabel("Shown in the title bar and taskbar, and on shortcuts that point at Inkwell.exe.",
+                36, 426, 9f, FontStyle.Regular, true);
 
-            SettingsLabel("Default app", 28, 452, 11f, FontStyle.Bold, false);
+            SettingsRule(462);
+
+            SettingsLabel("Behaviour", 34, 482, 11.5f, FontStyle.Bold, false);
+
+            chkSmoothScroll = SettingsCheck("Smooth scrolling with the mouse wheel", 36, 514);
+            chkSmoothScroll.Checked = P.SmoothScroll;
+            chkSmoothScroll.CheckedChanged += delegate
+            {
+                P.SmoothScroll = chkSmoothScroll.Checked;
+                P.Save(dataDir);
+            };
+            SettingsLabel("Turn off for instant, line-by-line wheel scrolling.",
+                36, 542, 9f, FontStyle.Regular, true);
+
+            SettingsRule(578);
+
+            SettingsLabel("Default app", 34, 598, 11.5f, FontStyle.Bold, false);
             SettingsLabel("Adds Inkwell to the “Open with” menu for text files and registers it with Windows Default apps.",
-                30, 486, 9f, FontStyle.Regular, true);
+                36, 630, 9f, FontStyle.Regular, true);
 
-            bDefaultApp = SettingsButton("Make default editor", 30, 516, 160, 34,
+            bDefaultApp = SettingsButton("Make default editor", 36, 664, 160, 32,
                 delegate { SetAsDefaultEditor(); });
-            bOpenWith = SettingsButton("Open with…", 200, 516, 110, 34,
+            bOpenWith = SettingsButton("Open with…", 204, 664, 110, 32,
                 delegate { ShowOpenWith(); });
 
             setStatus.AutoSize = true;
-            setStatus.MaximumSize = new Size(880, 0);
+            setStatus.MaximumSize = new Size(860, 0);
             setStatus.Text = "";
             setStatus.Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
             setStatus.ForeColor = P.Muted;
-            setStatus.Location = new Point(30, 570);
+            setStatus.Location = new Point(36, 706);
             settingsPanel.Controls.Add(setStatus);
 
-            SettingsLabel("Updates", 28, 610, 11f, FontStyle.Bold, false);
-            SettingsLabel("Inkwell v" + Updater.CurrentText + " — updates come from github.com/" + Updater.Repo,
-                30, 648, 9f, FontStyle.Regular, true);
+            SettingsRule(746);
 
-            chkAutoUpdate = new CheckBox();
-            chkAutoUpdate.Text = "Check GitHub and install updates automatically";
-            chkAutoUpdate.AutoSize = true;
-            chkAutoUpdate.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
-            chkAutoUpdate.ForeColor = P.Text;
-            chkAutoUpdate.BackColor = P.Editor;
-            chkAutoUpdate.Location = new Point(30, 674);
-            chkAutoUpdate.Cursor = Cursors.Hand;
+            SettingsLabel("Updates", 34, 766, 11.5f, FontStyle.Bold, false);
+            SettingsLabel("Inkwell v" + Updater.CurrentText + "  ·  github.com/" + Updater.Repo,
+                36, 800, 9f, FontStyle.Regular, true);
+
+            chkAutoUpdate = SettingsCheck("Check GitHub and install updates automatically", 36, 830);
             chkAutoUpdate.Checked = P.AutoUpdate;
             chkAutoUpdate.CheckedChanged += delegate
             {
@@ -1932,9 +2093,8 @@ namespace Inkwell
                 P.Save(dataDir);
                 if (P.AutoUpdate) BeginUpdateCheck(false);
             };
-            settingsPanel.Controls.Add(chkAutoUpdate);
 
-            bCheckUpdate = SettingsButton("Check now", 30, 706, 120, 32,
+            bCheckUpdate = SettingsButton("Check now", 36, 862, 120, 32,
                 delegate { BeginUpdateCheck(true); });
 
             updateStatus = new Label();
@@ -1942,7 +2102,7 @@ namespace Inkwell
             updateStatus.MaximumSize = new Size(860, 0);
             updateStatus.Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
             updateStatus.ForeColor = P.Muted;
-            updateStatus.Location = new Point(30, 750);
+            updateStatus.Location = new Point(36, 906);
             updateStatus.Text = "";
             settingsPanel.Controls.Add(updateStatus);
 
@@ -2259,7 +2419,12 @@ namespace Inkwell
                 {
                     cb.BackColor = P.Editor;
                     cb.ForeColor = P.Text;
+                    continue;
                 }
+
+                Panel rule = c as Panel;
+                if (rule != null && (rule.Tag as string) == "rule")
+                    rule.BackColor = P.Border;
             }
             iconPreview.BackColor = P.Bar;
 
@@ -2310,6 +2475,7 @@ namespace Inkwell
             ThemeColorButton(bText, P.Text);
 
             if (chkAutoUpdate != null) chkAutoUpdate.Checked = P.AutoUpdate;
+            if (chkSmoothScroll != null) chkSmoothScroll.Checked = P.SmoothScroll;
             if (updateStatus != null) updateStatus.ForeColor = P.Muted;
 
             if (iconPreview != null)
@@ -2999,7 +3165,7 @@ namespace Inkwell
             bar.CanOverflow = false;
             bar.BackColor = P.Bar;
             bar.ForeColor = P.Text;
-            bar.Padding = new Padding(12, 7, 12, 7);
+            bar.Padding = new Padding(14, 8, 14, 8);
             bar.Renderer = new DarkRenderer();
             bar.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
             bar.AutoSize = true;
@@ -3107,25 +3273,32 @@ namespace Inkwell
 
             bar.Items.Add(bUndo);
             bar.Items.Add(bRedo);
-            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(ToolSeparator());
             bar.Items.Add(bBold);
             bar.Items.Add(bItalic);
             bar.Items.Add(bUnderline);
             bar.Items.Add(bStrike);
             bar.Items.Add(bSize);
-            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(ToolSeparator());
             bar.Items.Add(bAlignL);
             bar.Items.Add(bAlignC);
             bar.Items.Add(bAlignR);
             bar.Items.Add(bBullet);
             bar.Items.Add(bIndent);
             bar.Items.Add(bOutdent);
-            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(ToolSeparator());
             bar.Items.Add(bColor);
             bar.Items.Add(bHighlight);
-            bar.Items.Add(new ToolStripSeparator());
+            bar.Items.Add(ToolSeparator());
             bar.Items.Add(bExport);
             bar.Items.Add(bClear);
+        }
+
+        private static ToolStripSeparator ToolSeparator()
+        {
+            ToolStripSeparator s = new ToolStripSeparator();
+            s.Margin = new Padding(8, 6, 8, 6);
+            return s;
         }
 
         private void ConfigureGlyphButton(GlyphButton b, ToolGlyph glyph, string tip)

@@ -34,7 +34,9 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
   and the text colour. Colours apply instantly and are remembered. While the
   settings page is open the formatting toolbar is hidden to give it more room.
   The same page
-  lets you choose a custom app icon (`.ico`, `.png`, `.jpg`, `.bmp` or `.gif`).
+  also lets you choose a custom app icon (`.ico`, `.png`, `.jpg`, `.bmp` or `.gif`).
+  Under **Behaviour** you can switch smooth mouse-wheel scrolling off for
+  instant, line-by-line scrolling.
   The icon is used in the title bar and taskbar, and is also written into
   `Inkwell.exe` and into any shortcut that points at it (Desktop, Start menu,
   taskbar), so Explorer shows it too.
