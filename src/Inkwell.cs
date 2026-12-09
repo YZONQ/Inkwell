@@ -851,6 +851,7 @@ namespace Inkwell
         private const int WM_LBUTTONDBLCLK = 0x0203;
         private const int WM_CAPTURECHANGED = 0x0215;
         private const int WM_MOUSEWHEEL = 0x020A;
+        private const int WM_CHAR = 0x0102;
         private const int EM_GETSCROLLPOS = 0x04DD;
         private const int EM_SETSCROLLPOS = 0x04DE;
         private const int MK_LBUTTON = 0x0001;
@@ -1111,6 +1112,22 @@ namespace Inkwell
 
                 m.Result = IntPtr.Zero;
                 return;
+            }
+
+            // Plain typing always uses the theme text colour. Colour is only
+            // applied when the user marks a selection and picks a colour.
+            if (m.Msg == WM_CHAR)
+            {
+                int ch = unchecked((int)m.WParam.ToInt64());
+                if (ch >= 32 || ch == 13 || ch == 9)
+                {
+                    try
+                    {
+                        if (SelectionColor.ToArgb() != P.Text.ToArgb())
+                            SelectionColor = P.Text;
+                    }
+                    catch { }
+                }
             }
 
             if (m.Msg == WM_PAINT)
