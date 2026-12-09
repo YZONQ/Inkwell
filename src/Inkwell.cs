@@ -1276,7 +1276,7 @@ namespace Inkwell
     {
         public const string Repo = "YZONQ/Inkwell";
         private const string LatestApi =
-            "https://api.github.com/repos/YZONQ/Inkwell/releases/tags/latest";
+            "https://api.github.com/repos/YZONQ/Inkwell/releases/latest";
 
         public sealed class ReleaseInfo
         {
@@ -1329,20 +1329,24 @@ namespace Inkwell
             PrepareTls();
             string json = GetString(LatestApi);
 
-            string versionUrl = AssetUrl(json, "version.txt");
-            string exeUrl = AssetUrl(json, "Inkwell.exe");
-            if (versionUrl == null || exeUrl == null)
-                throw new Exception("The latest release is missing its update files.");
-
-            string text = GetString(versionUrl).Trim();
-            Version version;
-            if (!Version.TryParse(text, out version))
+            // The release tag carries the version (v1.0.42). Reading it from the
+            // API avoids stale CDN copies of a shared version.txt asset.
+            Match tag = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([0-9]+(?:\\.[0-9]+){1,3})\"");
+            if (!tag.Success)
                 throw new Exception("Could not read the release version.");
+
+            Version version;
+            if (!Version.TryParse(tag.Groups[1].Value, out version))
+                throw new Exception("Could not read the release version.");
+
+            string exeUrl = AssetUrl(json, "Inkwell.exe");
+            if (exeUrl == null)
+                throw new Exception("The latest release is missing Inkwell.exe.");
 
             ReleaseInfo info = new ReleaseInfo();
             info.Version = version;
             info.ExeUrl = exeUrl;
-            info.PageUrl = "https://github.com/" + Repo + "/releases/tag/latest";
+            info.PageUrl = "https://github.com/" + Repo + "/releases/latest";
             return info;
         }
 

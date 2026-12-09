@@ -33,12 +33,12 @@ jobs:
       - name: Publish to the "latest" release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest
-          name: Inkwell (latest build)
+          tag_name: v1.0.${{ github.run_number }}
+          name: Inkwell v1.0.${{ github.run_number }}
           body: |
             Automatic build of `${{ github.sha }}` from `${{ github.ref_name }}`.
 
-            Download **InkwellSetup.exe** below to install, or the portable zip to run without installing.
+            Download **InkwellSetup.exe** below to install, or the portable zip to run without installing. Installed copies update themselves from this release.
           files: |
             dist/Inkwell.exe
             dist/version.txt
