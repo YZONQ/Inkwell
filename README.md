@@ -6,6 +6,9 @@ A small, dark, autosaving rich-text editor for Windows with Chrome-style tabs.
   `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab`. Each tab is its own document with its own
   undo history, caret and scroll position. Tab titles come from the first line
   of the text.
+- **Auto-update** — on launch it checks the public GitHub release, downloads a
+  newer build in the background and offers to restart into it. Toggle it in
+  *Settings → Updates*; **Check now** is there too. No reinstall needed.
 - **Drag & drop** — drop one or more `.txt`, `.md`, `.log`, `.csv`, `.json`,
   `.rtf`, `.inkwell` (and other plain-text) files anywhere on the window and each
   one opens in its own new tab. No cloud, no uploads — everything stays local.

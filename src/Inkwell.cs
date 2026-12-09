@@ -10,6 +10,7 @@ using System.IO.Pipes;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -40,6 +41,10 @@ namespace Inkwell
 
         // File name (inside %APPDATA%\Inkwell) of the user's icon, or "".
         public static string IconFile = "";
+
+        // Update preferences, persisted in settings.txt.
+        public static bool AutoUpdate = true;
+        public static string SkippedUpdate = "";
 
         public static readonly string[] IconExtensions =
             new string[] { ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".gif" };
@@ -134,6 +139,8 @@ namespace Inkwell
         {
             ResetTheme();
             IconFile = "";
+            AutoUpdate = true;
+            SkippedUpdate = "";
 
             try
             {
@@ -154,6 +161,8 @@ namespace Inkwell
                     else if (key == "accent" && TryHex(val, out c)) accent = c;
                     else if (key == "text" && TryHex(val, out c)) text = c;
                     else if (key == "icon") IconFile = val;
+                    else if (key == "autoupdate") AutoUpdate = val != "0";
+                    else if (key == "skipped") SkippedUpdate = val;
                 }
                 SetTheme(bg, accent, text);
             }
@@ -170,7 +179,9 @@ namespace Inkwell
                     "background=" + Hex(Bg),
                     "accent=" + Hex(Accent),
                     "text=" + Hex(Text),
-                    "icon=" + IconFile
+                    "icon=" + IconFile,
+                    "autoupdate=" + (AutoUpdate ? "1" : "0"),
+                    "skipped=" + SkippedUpdate
                 });
             }
             catch { }
@@ -1260,6 +1271,136 @@ namespace Inkwell
         }
     }
 
+    // Talks to the public GitHub release so the app can update itself.
+    internal static class Updater
+    {
+        public const string Repo = "YZONQ/Inkwell";
+        private const string LatestApi =
+            "https://api.github.com/repos/YZONQ/Inkwell/releases/tags/latest";
+
+        public sealed class ReleaseInfo
+        {
+            public Version Version;
+            public string ExeUrl;
+            public string PageUrl;
+        }
+
+        public static Version CurrentVersion
+        {
+            get
+            {
+                Version v = Assembly.GetExecutingAssembly().GetName().Version;
+                return v == null ? new Version(1, 0, 0, 0) : v;
+            }
+        }
+
+        public static string CurrentText
+        {
+            get { return CurrentVersion.ToString(3); }
+        }
+
+        private static void PrepareTls()
+        {
+            // .NET 4.0 does not define Tls12, but the numeric value still works
+            // on every newer runtime that Windows ships with.
+            try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; }
+            catch { }
+        }
+
+        private static HttpWebRequest Request(string url)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "Inkwell/" + CurrentText + " (Windows)";
+            req.Accept = "application/vnd.github+json";
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 20000;
+            return req;
+        }
+
+        private static string GetString(string url)
+        {
+            using (WebResponse resp = Request(url).GetResponse())
+            using (StreamReader reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                return reader.ReadToEnd();
+        }
+
+        public static ReleaseInfo FindLatest()
+        {
+            PrepareTls();
+            string json = GetString(LatestApi);
+
+            string versionUrl = AssetUrl(json, "version.txt");
+            string exeUrl = AssetUrl(json, "Inkwell.exe");
+            if (versionUrl == null || exeUrl == null)
+                throw new Exception("The latest release is missing its update files.");
+
+            string text = GetString(versionUrl).Trim();
+            Version version;
+            if (!Version.TryParse(text, out version))
+                throw new Exception("Could not read the release version.");
+
+            ReleaseInfo info = new ReleaseInfo();
+            info.Version = version;
+            info.ExeUrl = exeUrl;
+            info.PageUrl = "https://github.com/" + Repo + "/releases/tag/latest";
+            return info;
+        }
+
+        private static string AssetUrl(string json, string name)
+        {
+            MatchCollection matches = Regex.Matches(json,
+                "\"name\"\\s*:\\s*\"" + Regex.Escape(name) +
+                "\"[\\s\\S]*?\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"");
+            return matches.Count == 0 ? null : matches[0].Groups[1].Value;
+        }
+
+        public static string Download(string url, string target)
+        {
+            PrepareTls();
+            string dir = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            string tmp = target + ".part";
+            using (WebResponse resp = Request(url).GetResponse())
+            using (Stream source = resp.GetResponseStream())
+            using (FileStream dest = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                source.CopyTo(dest);
+
+            if (File.Exists(target)) File.Delete(target);
+            File.Move(tmp, target);
+            return target;
+        }
+
+        // The running exe cannot replace itself, so hand that job to a tiny
+        // hidden batch file that waits for us to exit, swaps the file and
+        // starts the new build.
+        public static void ApplyAndRestart(string newExe)
+        {
+            string current = Application.ExecutablePath;
+            string bat = Path.Combine(Path.GetTempPath(),
+                "inkwell-update-" + Guid.NewGuid().ToString("N") + ".cmd");
+
+            string lines =
+                "@echo off\r\n" +
+                ":retry\r\n" +
+                "copy /y \"" + newExe + "\" \"" + current + "\" >nul 2>&1\r\n" +
+                "if errorlevel 1 (\r\n" +
+                "  ping -n 2 127.0.0.1 >nul\r\n" +
+                "  goto retry\r\n" +
+                ")\r\n" +
+                "start \"\" \"" + current + "\"\r\n" +
+                "del \"%~f0\"\r\n";
+
+            File.WriteAllText(bat, lines, Encoding.Default);
+
+            ProcessStartInfo psi = new ProcessStartInfo("cmd.exe", "/c \"" + bat + "\"");
+            psi.WindowStyle = ProcessWindowStyle.Hidden;
+            psi.CreateNoWindow = true;
+            psi.UseShellExecute = false;
+            Process.Start(psi);
+        }
+    }
+
     internal sealed class Doc
     {
         public string Id;
@@ -1360,6 +1501,10 @@ namespace Inkwell
         private Button bResetIcon;
         private Button bDefaultApp;
         private Button bOpenWith;
+        private Button bCheckUpdate;
+        private CheckBox chkAutoUpdate;
+        private Label updateStatus;
+        private bool updateBusy;
         private PictureBox iconPreview;
 
         private static bool hasLight = false;
@@ -1541,6 +1686,7 @@ namespace Inkwell
                     pendingOpen = null;
                     OpenExternal(p);
                 }
+                if (P.AutoUpdate) BeginUpdateCheck(false);
             };
             KeyDown += FormKeyDown;
         }
@@ -1674,8 +1820,181 @@ namespace Inkwell
             setStatus.Location = new Point(30, 570);
             settingsPanel.Controls.Add(setStatus);
 
+            SettingsLabel("Updates", 28, 610, 11f, FontStyle.Bold, false);
+            SettingsLabel("Inkwell v" + Updater.CurrentText + " — updates come from github.com/" + Updater.Repo,
+                30, 648, 9f, FontStyle.Regular, true);
+
+            chkAutoUpdate = new CheckBox();
+            chkAutoUpdate.Text = "Check GitHub and install updates automatically";
+            chkAutoUpdate.AutoSize = true;
+            chkAutoUpdate.Font = new Font("Segoe UI", 9.75f, FontStyle.Regular, GraphicsUnit.Point);
+            chkAutoUpdate.ForeColor = P.Text;
+            chkAutoUpdate.BackColor = P.Editor;
+            chkAutoUpdate.Location = new Point(30, 674);
+            chkAutoUpdate.Cursor = Cursors.Hand;
+            chkAutoUpdate.Checked = P.AutoUpdate;
+            chkAutoUpdate.CheckedChanged += delegate
+            {
+                P.AutoUpdate = chkAutoUpdate.Checked;
+                P.Save(dataDir);
+                if (P.AutoUpdate) BeginUpdateCheck(false);
+            };
+            settingsPanel.Controls.Add(chkAutoUpdate);
+
+            bCheckUpdate = SettingsButton("Check now", 30, 706, 120, 32,
+                delegate { BeginUpdateCheck(true); });
+
+            updateStatus = new Label();
+            updateStatus.AutoSize = true;
+            updateStatus.MaximumSize = new Size(860, 0);
+            updateStatus.Font = new Font("Segoe UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
+            updateStatus.ForeColor = P.Muted;
+            updateStatus.Location = new Point(30, 750);
+            updateStatus.Text = "";
+            settingsPanel.Controls.Add(updateStatus);
+
             editorHost.Controls.Add(settingsPanel);
         }
+
+        // ---------- updates ----------
+
+        private void BeginUpdateCheck(bool manual)
+        {
+            if (updateBusy) return;
+            updateBusy = true;
+
+            if (updateStatus != null)
+            {
+                updateStatus.Text = "Checking GitHub for updates…";
+                updateStatus.ForeColor = P.Muted;
+            }
+
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Updater.ReleaseInfo info = null;
+                string error = null;
+                try { info = Updater.FindLatest(); }
+                catch (Exception ex) { error = ex.Message; }
+
+                try
+                {
+                    BeginInvoke((Action)delegate { AfterUpdateCheck(manual, info, error); });
+                }
+                catch { }
+            });
+        }
+
+        private void AfterUpdateCheck(bool manual, Updater.ReleaseInfo info, string error)
+        {
+            updateBusy = false;
+
+            if (error != null)
+            {
+                if (updateStatus != null)
+                {
+                    updateStatus.Text = "Could not check for updates: " + error;
+                    updateStatus.ForeColor = Color.FromArgb(255, 120, 120);
+                }
+                if (manual)
+                    MessageBox.Show(this,
+                        "Could not check for updates.\n\n" + error,
+                        "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            bool newer = info.Version.CompareTo(Updater.CurrentVersion) > 0;
+
+            if (!newer)
+            {
+                if (updateStatus != null)
+                {
+                    updateStatus.Text = "You're up to date — v" + Updater.CurrentText + ".";
+                    updateStatus.ForeColor = P.Muted;
+                }
+                if (manual)
+                    MessageBox.Show(this,
+                        "Inkwell is up to date.\n\nInstalled: v" + Updater.CurrentText +
+                        "\nLatest: v" + info.Version.ToString(3),
+                        "Check for updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (!manual && !string.IsNullOrEmpty(P.SkippedUpdate)
+                && P.SkippedUpdate == info.Version.ToString(3))
+            {
+                if (updateStatus != null)
+                {
+                    updateStatus.Text = "Update v" + info.Version.ToString(3) + " is available.";
+                    updateStatus.ForeColor = P.Muted;
+                }
+                return;
+            }
+
+            if (updateStatus != null)
+            {
+                updateStatus.Text = "Downloading v" + info.Version.ToString(3) + "…";
+                updateStatus.ForeColor = P.Accent;
+            }
+            DownloadUpdate(info);
+        }
+
+        private void DownloadUpdate(Updater.ReleaseInfo info)
+        {
+            string dir = Path.Combine(dataDir, "update");
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string file = null;
+                string error = null;
+                try
+                {
+                    Directory.CreateDirectory(dir);
+                    file = Updater.Download(info.ExeUrl, Path.Combine(dir, "Inkwell.exe"));
+                }
+                catch (Exception ex) { error = ex.Message; }
+
+                try
+                {
+                    BeginInvoke((Action)delegate { AfterUpdateDownload(info, file, error); });
+                }
+                catch { }
+            });
+        }
+
+        private void AfterUpdateDownload(Updater.ReleaseInfo info, string file, string error)
+        {
+            if (error != null)
+            {
+                if (updateStatus != null)
+                {
+                    updateStatus.Text = "Update download failed: " + error;
+                    updateStatus.ForeColor = Color.FromArgb(255, 120, 120);
+                }
+                return;
+            }
+
+            if (updateStatus != null)
+            {
+                updateStatus.Text = "v" + info.Version.ToString(3) + " downloaded — restart to finish.";
+                updateStatus.ForeColor = P.Accent;
+            }
+
+            DialogResult answer = MessageBox.Show(this,
+                "Inkwell v" + info.Version.ToString(3) + " has been downloaded.\n\n" +
+                "Restart now to update? Your notes are saved first.",
+                "Update Inkwell", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+
+            if (answer != DialogResult.Yes)
+            {
+                P.SkippedUpdate = info.Version.ToString(3);
+                P.Save(dataDir);
+                return;
+            }
+
+            SaveAll(false);
+            Updater.ApplyAndRestart(file);
+            Application.Exit();
+        }
+
 
         private void PickThemeColor(int which)
         {
@@ -1839,6 +2158,14 @@ namespace Inkwell
                     b.FlatAppearance.BorderColor = P.Border;
                     b.FlatAppearance.MouseOverBackColor = P.Hover;
                     b.FlatAppearance.MouseDownBackColor = P.Shade(P.Bar, 10);
+                    continue;
+                }
+
+                CheckBox cb = c as CheckBox;
+                if (cb != null)
+                {
+                    cb.BackColor = P.Editor;
+                    cb.ForeColor = P.Text;
                 }
             }
             iconPreview.BackColor = P.Bar;
@@ -1888,6 +2215,9 @@ namespace Inkwell
             ThemeColorButton(bAccent, P.Accent);
             ThemeColorButton(bBg, P.Bg);
             ThemeColorButton(bText, P.Text);
+
+            if (chkAutoUpdate != null) chkAutoUpdate.Checked = P.AutoUpdate;
+            if (updateStatus != null) updateStatus.ForeColor = P.Muted;
 
             if (iconPreview != null)
             {

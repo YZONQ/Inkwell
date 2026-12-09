@@ -18,13 +18,15 @@ jobs:
 
       - name: Build app and installer
         shell: powershell
-        run: powershell -ExecutionPolicy Bypass -File build\build.ps1
+        run: powershell -ExecutionPolicy Bypass -File build\build.ps1 -Version "1.0.${{ github.run_number }}"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Inkwell-build
           path: |
+            dist/Inkwell.exe
+            dist/version.txt
             dist/InkwellSetup.exe
             dist/Inkwell-portable.zip
 
@@ -38,6 +40,8 @@ jobs:
 
             Download **InkwellSetup.exe** below to install, or the portable zip to run without installing.
           files: |
+            dist/Inkwell.exe
+            dist/version.txt
             dist/InkwellSetup.exe
             dist/Inkwell-portable.zip
           make_latest: true
